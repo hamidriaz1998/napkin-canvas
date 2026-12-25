@@ -185,7 +185,7 @@ priv fn linux_poll(timeout_ns: u64) -> Option<Event> needs { Sys } {
                 pressed: ev.u2 != 0,
                 repeat: ev.i1 != 0,
             }
-            .Some(.KeyboardInput(linux_key_event(raw)))
+            .Some(.KeyboardInput(linux_key_event(raw, (ev.token & 0xffff_ffff).to_u32(), (ev.token >> 32).to_u32())))
         }
         17 => .Some(.ModifiersChanged(ModifiersState.from_bits(ev.u1)))
         18 => {

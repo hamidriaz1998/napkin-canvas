@@ -362,6 +362,7 @@ typedef struct {
     // Portal / theme background threads.
     NkwDBus dbus;
     atomic_int stop_bg;
+    atomic_int first_theme; // of the portal's first answer: 0 none yet, 1 light, 2 dark, 3 there will be none
     atomic_int dialog_open;
     atomic_uint_fast64_t next_token;
     int theme_thread_started;
@@ -1337,6 +1338,16 @@ static uint32_t nkw_level_utf8(xkb_keycode_t kc, xkb_level_index_t level, char *
     return len > 0 ? (uint32_t)(len - (buf[len - 1] == '\0' ? 1 : 0)) : 0;
 }
 
+static uint64_t nkw_keysyms(uint32_t evdev) {
+    if (!g_nkw.xkb_state || !g_nkw.xkb_keymap) return 0;
+    xkb_keycode_t kc = evdev + 8;
+    const xkb_keysym_t *syms = NULL;
+    xkb_layout_index_t layout = g_nkw.xkb.state_key_get_layout(g_nkw.xkb_state, kc);
+    int n = g_nkw.xkb.keymap_key_get_syms_by_level(g_nkw.xkb_keymap, kc, layout, 0, &syms);
+    uint64_t base = n > 0 && syms ? syms[0] : 0;
+    return base << 32 | g_nkw.xkb.state_key_get_one_sym(g_nkw.xkb_state, kc);
+}
+
 static void nkw_emit_key(uint32_t evdev, int pressed, int repeat,
                          const char *chars, uint32_t cl,
                          const char *ignoring, uint32_t il,
@@ -1348,6 +1359,7 @@ static void nkw_emit_key(uint32_t evdev, int pressed, int repeat,
     ev.i2 = (int32_t)evdev;
     ev.u1 = g_nkw.mods;
     ev.u2 = pressed ? 1u : 0u;
+    ev.token = nkw_keysyms(evdev);
     nkw_push_event(ev, chars, cl, ignoring, il, unmod, ul);
 }
 
@@ -2075,10 +2087,23 @@ static const struct wl_registry_listener registry_listener = {
 
 // -- Portal theme monitor & file dialogs (background threads, never block UI) -
 
+static void nkw_first_theme(int what) {
+    int none = 0;
+    atomic_compare_exchange_strong(&g_nkw.first_theme, &none, what);
+}
+
+static void nkw_watch_theme(void);
+
 static void *nkw_theme_thread(void *arg) {
     (void)arg;
+    nkw_watch_theme();
+    nkw_first_theme(3);
+    return NULL;
+}
+
+static void nkw_watch_theme(void) {
     NkwDBus *d = &g_nkw.dbus;
-    if (!nkw_dbus_load(d)) return NULL;
+    if (!nkw_dbus_load(d)) return;
     NkwDBusError err;
     memset(&err, 0, sizeof(err));
     d->error_init(&err);
@@ -2086,7 +2111,7 @@ static void *nkw_theme_thread(void *arg) {
     if (!conn || d->error_is_set(&err)) {
         d->error_free(&err);
         if (conn) { d->conn_close(conn); d->conn_unref(conn); }
-        return NULL;
+        return;
     }
     d->conn_set_exit_on_disconnect(conn, 0);
 
@@ -2109,12 +2134,14 @@ static void *nkw_theme_thread(void *arg) {
             NkwDBusMessageIter rit;
             uint32_t scheme = 0;
             if (d->msg_iter_init(reply, &rit) && nkw_iter_read_u32_variant(d, &rit, &scheme)) {
+                nkw_first_theme(scheme == 1 ? 2 : 1);
                 nkw_push_async(NKW_EV_THEME, scheme == 1 ? 1 : 0, 0, NULL, 0);
             }
         }
         if (reply) d->msg_unref(reply);
         d->error_free(&err);
     }
+    nkw_first_theme(3);
 
     d->bus_add_match(conn,
         "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'", &err);
@@ -2147,7 +2174,6 @@ static void *nkw_theme_thread(void *arg) {
     }
     d->conn_close(conn);
     d->conn_unref(conn);
-    return NULL;
 }
 
 typedef struct {
@@ -2432,6 +2458,7 @@ int32_t nkw_open(const uint8_t *title, uint32_t title_len, double w, double h,
     g_nkw.ti_preedit_set = 0;
     g_nkw.ti_commit_set = 0;
     atomic_store_explicit(&g_nkw.stop_bg, 0, memory_order_release);
+    atomic_store(&g_nkw.first_theme, 0);
     atomic_store_explicit(&g_nkw.dialog_open, 0, memory_order_release);
     for (int i = 0; i < NKW_SHM_BUFS; i++) g_nkw.shm_bufs[i].fd = -1;
 
@@ -2622,7 +2649,18 @@ void nkw_set_fullscreen(int32_t on) {
 int32_t nkw_is_fullscreen(void) { return g_nkw.fullscreen; }
 void nkw_focus(void) {}
 double nkw_refresh_rate(void) { return g_nkw.refresh_hz; }
-int32_t nkw_system_theme(void) { return g_nkw.theme; }
+// Asked as soon as the window is open, for its first frame: the portal gets a moment to answer.
+int32_t nkw_system_theme(void) {
+    uint64_t until = nkw_now_ns() + 300000000ULL;
+    int first;
+    while (g_nkw.theme_thread_started && !(first = atomic_load(&g_nkw.first_theme)) && nkw_now_ns() < until) {
+        struct timespec nap = { 0, 2000000 };
+        nanosleep(&nap, NULL);
+    }
+    first = atomic_load(&g_nkw.first_theme);
+    if (g_nkw.theme == 0 && first == 2) g_nkw.theme = 1;
+    return g_nkw.theme;
+}
 
 void nkw_set_cursor(int32_t icon) {
     if (icon == g_nkw.current_cursor) return;
@@ -2657,6 +2695,7 @@ void nkw_present_gl(void) {
     g_nkw.pending_drawable = 0;
     if (g_nkw.gl_attached && nkg_present) {
         nkw_request_frame_cb();
+        wl_surface_set_buffer_scale(g_nkw.surface, g_nkw.int_scale);
         nkg_present();
         if (g_nkw.display) nkw_wl_display_flush(g_nkw.display);
     }

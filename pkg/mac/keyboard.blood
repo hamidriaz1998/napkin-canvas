@@ -492,9 +492,94 @@ pub fn evdev_key_code(evdev: u32) -> Option<KeyCode> {
     }
 }
 
-pub fn linux_key_event(raw: RawKey) -> KeyEvent {
-    let physical: PhysicalKey = match evdev_key_code(raw.scancode) {
-        .Some(code) => .Code(code),
+/// The key an xkb keysym stands for. `sym` is what the layout gives with the modifiers held, `base` without them.
+priv fn keysym_code(sym: u32, base: u32) -> Option<KeyCode> {
+    let named: Option<KeyCode> = match sym {
+        0xff08 => .Some(.Backspace),
+        0xff09 | 0xfe20 => .Some(.Tab),
+        0xff0d => .Some(.Enter),
+        0xff1b => .Some(.Escape),
+        0xffff | 0xff9f => .Some(.Delete),
+        0xff50 | 0xff95 => .Some(.Home),
+        0xff51 | 0xff96 => .Some(.ArrowLeft),
+        0xff52 | 0xff97 => .Some(.ArrowUp),
+        0xff53 | 0xff98 => .Some(.ArrowRight),
+        0xff54 | 0xff99 => .Some(.ArrowDown),
+        0xff55 | 0xff9a => .Some(.PageUp),
+        0xff56 | 0xff9b => .Some(.PageDown),
+        0xff57 | 0xff9c => .Some(.End),
+        0xff63 | 0xff9e => .Some(.Insert),
+        0xff67 => .Some(.ContextMenu),
+        0xff7f => .Some(.NumLock),
+        0xff8d => .Some(.NumpadEnter),
+        0xffe1 => .Some(.ShiftLeft),
+        0xffe2 => .Some(.ShiftRight),
+        0xffe3 => .Some(.ControlLeft),
+        0xffe4 => .Some(.ControlRight),
+        0xffe5 => .Some(.CapsLock),
+        0xffe9 | 0xffe7 => .Some(.AltLeft),
+        0xffea | 0xffe8 | 0xfe03 => .Some(.AltRight),
+        0xffeb => .Some(.MetaLeft),
+        0xffec => .Some(.MetaRight),
+        _ => .None,
+    }
+    if named is .Some(_) { return named }
+    match if base >= 0x41 && base <= 0x5a { base + 32 } else { base } {
+        0x20 => .Some(.Space),
+        0x2d => .Some(.Minus),
+        0x30 => .Some(.Digit0),
+        0x31 => .Some(.Digit1),
+        0x32 => .Some(.Digit2),
+        0x33 => .Some(.Digit3),
+        0x34 => .Some(.Digit4),
+        0x35 => .Some(.Digit5),
+        0x36 => .Some(.Digit6),
+        0x37 => .Some(.Digit7),
+        0x38 => .Some(.Digit8),
+        0x39 => .Some(.Digit9),
+        0x3d => .Some(.Equal),
+        0x5b => .Some(.BracketLeft),
+        0x5d => .Some(.BracketRight),
+        0x61 => .Some(.KeyA),
+        0x62 => .Some(.KeyB),
+        0x63 => .Some(.KeyC),
+        0x64 => .Some(.KeyD),
+        0x65 => .Some(.KeyE),
+        0x66 => .Some(.KeyF),
+        0x67 => .Some(.KeyG),
+        0x68 => .Some(.KeyH),
+        0x69 => .Some(.KeyI),
+        0x6a => .Some(.KeyJ),
+        0x6b => .Some(.KeyK),
+        0x6c => .Some(.KeyL),
+        0x6d => .Some(.KeyM),
+        0x6e => .Some(.KeyN),
+        0x6f => .Some(.KeyO),
+        0x70 => .Some(.KeyP),
+        0x71 => .Some(.KeyQ),
+        0x72 => .Some(.KeyR),
+        0x73 => .Some(.KeyS),
+        0x74 => .Some(.KeyT),
+        0x75 => .Some(.KeyU),
+        0x76 => .Some(.KeyV),
+        0x77 => .Some(.KeyW),
+        0x78 => .Some(.KeyX),
+        0x79 => .Some(.KeyY),
+        0x7a => .Some(.KeyZ),
+        _ => .None,
+    }
+}
+
+/// The layout decides which key it is: people remap Caps Lock to Escape, and virtual keyboards number their
+/// keys as they like. Where it has no Latin letter for a key, the place of the key does, so shortcuts work there too.
+pub fn linux_key_event(raw: RawKey, sym: u32 = 0, base: u32 = 0) -> KeyEvent {
+    let by_place = evdev_key_code(raw.scancode)
+    let code: Option<KeyCode> = match keysym_code(sym, base) {
+        .Some(c) => .Some(c),
+        // A keysym that types something is not the named key that happens to be at that place.
+        .None => if by_place is .Some(c) && sym != 0 && !raw.characters.is_empty() && named_key(c) is .Some(_) { .None } else { by_place },
+    }
+    let physical: PhysicalKey = match code {        .Some(code) => .Code(code),
         .None => .Unidentified(raw.scancode),
     }
     let logical = logical_key(physical, raw)

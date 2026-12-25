@@ -169,3 +169,24 @@ test "linux Ctrl-as-meta keeps plain logical letter instead of control char" {
     assert ev_r.state == .Released
     assert ev_r.text is .None
 }
+
+priv fn pressed(scancode: u32, text: str) -> RawKey {
+    RawKey { scancode, characters: text.clone(), ignoring: text.clone(), unmodified: text.clone(), modifiers: ModifiersState.from_bits(0), pressed: true, repeat: false }
+}
+
+test "the layout says which key it is, and its place where the layout has no Latin letter" {
+    // Caps Lock as Escape
+    assert linux_key_event(pressed(58, "\x1b"), 0xff1b, 0xff1b).logical_key == .Named(.Escape)
+    // A virtual keyboard that types `h` with the first key there is
+    let h = linux_key_event(pressed(1, "h"), 0x68, 0x68)
+    assert h.logical_key == .Character("h") && h.physical_key == .Code(.KeyH)
+    assert linux_key_event(pressed(1, "é"), 0xe9, 0xe9).logical_key == .Character("é")
+    // Dvorak has `;` where `z` is, and `z` on the slash
+    assert linux_key_event(pressed(53, "z"), 0x7a, 0x7a).physical_key == .Code(.KeyZ)
+    // Russian: `я` is at the place of `z`
+    assert linux_key_event(pressed(44, "я"), 0x6d1, 0x6d1).physical_key == .Code(.KeyZ)
+    // French digits need Shift
+    assert linux_key_event(pressed(2, "&"), 0x26, 0x26).physical_key == .Code(.Digit1)
+    // The number pad without Num Lock
+    assert linux_key_event(pressed(71, ""), 0xff95, 0xff95).logical_key == .Named(.Home)
+}
