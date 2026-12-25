@@ -69,6 +69,23 @@ pub struct SourceContext {
 @derive(Copy) @repr(C)
 pub struct TimeSpec { seconds: i64, nanos: i64 }
 
+@derive(Copy) @repr(C)
+pub struct NkwEvent {
+    kind: i32,
+    i1: i32,
+    i2: i32,
+    u1: u32,
+    u2: u32,
+    token: u64,
+    x: f64,
+    y: f64,
+    dx: f64,
+    dy: f64,
+    text_len: u32,
+    text2_len: u32,
+    text3_len: u32,
+}
+
 /// The receiver of a message to the superclass of `class`.
 @derive(Copy) @repr(C)
 pub struct Super { this: Obj, class: Obj }
@@ -83,6 +100,7 @@ pub bundle Sys = { Kit, Own }
 pub shareable extern service Waker {
     @target(os: "macos") fn uptime(clock: u32) -> u64 = "clock_gettime_nsec_np"
     @target(os: "linux") fn clock(id: i32, mut out: TimeSpec) -> i32 = "clock_gettime"
+    @target(os: "linux") fn nkw_wake() = "nkw_wake"
     fn class(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
     fn extra(c: Obj) -> Addr = "object_getIndexedIvars"
     fn make_place() -> Addr = "bmac_make_place"
@@ -335,6 +353,46 @@ pub extern service Kit {
 
     // -- the panels' answer --
     @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>
+
+    // -- Linux (Wayland) --
+    @target(os: "linux") fn nkw_open(
+        @ptr title: [u8],
+        title_len: u32,
+        w: f64,
+        h: f64,
+        min_w: f64,
+        min_h: f64,
+        resizable: i32,
+        activate: i32,
+    ) -> i32 = "nkw_open"
+    @target(os: "linux") fn nkw_close() = "nkw_close"
+    @target(os: "linux") fn nkw_window_id() -> u64 = "nkw_window_id"
+    @target(os: "linux") fn nkw_request_redraw() = "nkw_request_redraw"
+    @target(os: "linux") fn nkw_metrics(mut w: u32, mut h: u32, mut scale: f64) = "nkw_metrics"
+    @target(os: "linux") fn nkw_set_title(@ptr title: [u8], len: u32) = "nkw_set_title"
+    @target(os: "linux") fn nkw_set_fullscreen(on: i32) = "nkw_set_fullscreen"
+    @target(os: "linux") fn nkw_is_fullscreen() -> i32 = "nkw_is_fullscreen"
+    @target(os: "linux") fn nkw_focus() = "nkw_focus"
+    @target(os: "linux") fn nkw_refresh_rate() -> f64 = "nkw_refresh_rate"
+    @target(os: "linux") fn nkw_system_theme() -> i32 = "nkw_system_theme"
+    @target(os: "linux") fn nkw_set_cursor(icon: i32) = "nkw_set_cursor"
+    @target(os: "linux") fn nkw_next_drawable(mut tex: u64, mut w: u32, mut h: u32) -> i32 = "nkw_next_drawable"
+    @target(os: "linux") fn nkw_present_gl() = "nkw_present_gl"
+    @target(os: "linux") fn nkw_discard_drawable() = "nkw_discard_drawable"
+    @target(os: "linux") fn nkw_present_pixels(w: u32, h: u32, @ptr bgra: [u8], len: u64) -> i32 = "nkw_present_pixels"
+    @target(os: "linux") fn nkw_poll_event(timeout_ns: u64, mut ev: NkwEvent) -> i32 = "nkw_poll_event"
+    @target(os: "linux") fn nkw_event_text(which: i32, @ptr mut buf: [u8], cap: u32) -> u32 = "nkw_event_text"
+    @target(os: "linux") fn nkw_set_clipboard(@ptr utf8: [u8], len: u32) -> i32 = "nkw_set_clipboard"
+    @target(os: "linux") fn nkw_clipboard_begin() -> i32 = "nkw_clipboard_begin"
+    @target(os: "linux") fn nkw_clipboard_take(@ptr mut buf: [u8], cap: u32) -> u32 = "nkw_clipboard_take"
+    @target(os: "linux") fn nkw_set_ime_allowed(allowed: i32) = "nkw_set_ime_allowed"
+    @target(os: "linux") fn nkw_set_ime_cursor_area(x: f64, y: f64, w: f64, h: f64) = "nkw_set_ime_cursor_area"
+    @target(os: "linux") fn nkw_pick_folder(
+        @ptr title: [u8], title_len: u32, @ptr start_dir: [u8], start_len: u32,
+    ) -> u64 = "nkw_pick_folder"
+    @target(os: "linux") fn nkw_save_file(
+        @ptr title: [u8], title_len: u32, @ptr start_dir: [u8], start_len: u32, @ptr name: [u8], name_len: u32,
+    ) -> u64 = "nkw_save_file"
 }
 
 // -- counts and pools -------------------------------------------------------------------------
