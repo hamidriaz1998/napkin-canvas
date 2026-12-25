@@ -7,15 +7,15 @@ priv fn is_edit_key(key: mac.NamedKey) -> bool {
     key is .Backspace | .Delete | .ArrowLeft | .ArrowRight | .ArrowUp | .ArrowDown | .Home | .End
 }
 
-/// Applies `key` with the macOS modifiers: Cmd goes to the end of the line, Alt by words,
-/// Shift extends the selection. The left and right arrows go where they point, also in text that
-/// runs right to left.
-priv fn edit_text(mut e: src.InlineTextEditor, key: mac.NamedKey, primary: bool, shift: bool, alt: bool) {
+/// Applies the platform's text-editing modifiers. Shift extends the selection, and the left and
+/// right arrows go where they point, also in text that runs right to left.
+priv fn edit_text(mut e: src.InlineTextEditor, key: mac.NamedKey, primary: bool, shift: bool, alt: bool, linux: bool) {
+    let word = if linux { primary } else { alt }
     let back = if e.is_rtl() { key is .ArrowRight } else { key is .ArrowLeft }
     match key {
         .Backspace => {
             if e.selected_range().is_none() {
-                if primary { e.move_home(true) } else if alt { e.move_word_left(true) }
+                if linux && primary { e.move_word_left(true) } else if primary { e.move_home(true) } else if alt { e.move_word_left(true) }
             }
             if e.selected_range().is_some() {
                 let _ = e.delete_selection()
@@ -25,7 +25,7 @@ priv fn edit_text(mut e: src.InlineTextEditor, key: mac.NamedKey, primary: bool,
         }
         .Delete => {
             if e.selected_range().is_none() {
-                if primary { e.move_end(true) } else if alt { e.move_word_right(true) }
+                if linux && primary { e.move_word_right(true) } else if primary { e.move_end(true) } else if alt { e.move_word_right(true) }
             }
             if e.selected_range().is_some() {
                 let _ = e.delete_selection()
@@ -34,12 +34,14 @@ priv fn edit_text(mut e: src.InlineTextEditor, key: mac.NamedKey, primary: bool,
             }
         }
         .ArrowLeft | .ArrowRight => if back {
-            if primary { e.move_home(shift) } else if alt { e.move_word_left(shift) } else { e.move_left(shift) }
+            if linux && word { e.move_word_left(shift) } else if primary { e.move_home(shift) } else if word { e.move_word_left(shift) } else { e.move_left(shift) }
         } else {
-            if primary { e.move_end(shift) } else if alt { e.move_word_right(shift) } else { e.move_right(shift) }
+            if linux && word { e.move_word_right(shift) } else if primary { e.move_end(shift) } else if word { e.move_word_right(shift) } else { e.move_right(shift) }
         },
-        .ArrowUp | .Home => e.move_home(shift),
-        .ArrowDown | .End => e.move_end(shift),
+        .ArrowUp => e.move_home(shift),
+        .ArrowDown => e.move_end(shift),
+        .Home => if linux && primary { e.set_cursor(0, shift) } else { e.move_home(shift) },
+        .End => if linux && primary { e.set_cursor(e.display_text().len(), shift) } else { e.move_end(shift) },
         _ => {}
     }
 }

@@ -19,9 +19,9 @@ fn in_app_bundle(exe: str) -> bool {
 }
 
 /// The command line. Finder and the Dock start the app without arguments, and that means the home
-/// screen; typed in a terminal, a bare `napkin` prints the help.
+/// screen; on Linux the native window is the same default.
 fn command_line(args: Vec<str>, exe: str) -> Vec<str> {
-    if args.is_empty() && in_app_bundle(exe) { ["open"] } else { args.clone() }
+    if args.is_empty() && (in_app_bundle(exe) || std.os.target() is .Linux) { ["open"] } else { args.clone() }
 }
 
 /// Whether the request draws pages, and so needs the list of the system's fonts. `serve` reads it itself:

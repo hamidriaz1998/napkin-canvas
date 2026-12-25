@@ -76,8 +76,8 @@ priv fn open_command(exe: str, board: model.BoardRecord, theme: render.ThemeMode
 
 /// The command that shows `folder` in the Finder.
 priv fn reveal_command(folder: str) -> std.sys.Command {
-    let cmd = std.sys.command("open")
-    std.sys.arg(mut cmd, "-R")
+    let cmd = std.sys.command(if std.os.target() is .Linux { "xdg-open" } else { "open" })
+    if !(std.os.target() is .Linux) { std.sys.arg(mut cmd, "-R") }
     std.sys.arg(mut cmd, folder)
     cmd
 }

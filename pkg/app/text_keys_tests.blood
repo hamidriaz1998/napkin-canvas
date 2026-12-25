@@ -1,0 +1,21 @@
+namespace app
+
+test "mac text editing keeps option words and command line ends" {
+    let e = src.InlineTextEditor.plain("test", "one two three")
+    e.set_cursor(7, false)
+    edit_text(mut e, .ArrowLeft, false, false, true, false)
+    assert e.display_cursor() == 4
+    edit_text(mut e, .Home, true, false, false, false)
+    assert e.display_cursor() == 0
+}
+
+test "Linux text editing uses control words and home and end" {
+    let e = src.InlineTextEditor.plain("test", "one two three")
+    e.set_cursor(7, false)
+    edit_text(mut e, .ArrowLeft, true, false, false, true)
+    assert e.display_cursor() == 4
+    edit_text(mut e, .End, false, false, false, true)
+    assert e.display_cursor() == 13
+    edit_text(mut e, .Home, true, true, false, true)
+    assert e.selected_range() == .Some((0, 13))
+}

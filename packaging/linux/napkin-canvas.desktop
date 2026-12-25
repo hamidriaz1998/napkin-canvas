@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Napkin Canvas
+Comment=Open and arrange HTML artboards
+Exec=napkin open %f
+Icon=napkin-canvas
+Terminal=false
+Categories=Graphics;Development;
+MimeType=inode/directory;
+StartupWMClass=napkin-canvas

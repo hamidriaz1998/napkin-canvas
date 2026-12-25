@@ -365,7 +365,7 @@ fn BoardView.on_editor_key(mut v: BoardView, mut ui: render.Ui, key: mac.Key, le
         }
         if in_card && named == .ArrowUp { return v.move_caret_rows(mut ui, -1, shift) }
         if in_card && named == .ArrowDown { return v.move_caret_rows(mut ui, 1, shift) }
-        if is_edit_key(named) { return v.edit(mut ui, { mut e => edit_text(mut e, named, primary, shift, alt) }) }
+        if is_edit_key(named) { return v.edit(mut ui, { mut e => edit_text(mut e, named, primary, shift, alt, std.os.target() is .Linux) }) }
     }
     if primary { return v.on_editor_shortcut(mut ui, letter, shift) }
     if v.composing() { return }

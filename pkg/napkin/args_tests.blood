@@ -46,7 +46,7 @@ test "the app starts on the home screen and a bare command prints help" {
     assert !in_app_bundle("/src/MacOS/napkin")
     assert !in_app_bundle("napkin")
     assert command_line([], bundled) == ["open"]
-    assert command_line([], plain).is_empty()
+    assert command_line([], plain) == if std.os.target() is .Linux { ["open"] } else { [] }
     // The same program run by an agent or a terminal does what it is told.
     assert command_line(["mcp", "--agent", "Claude"], bundled) == ["mcp", "--agent", "Claude"]
 }

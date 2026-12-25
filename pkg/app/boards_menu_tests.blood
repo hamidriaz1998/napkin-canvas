@@ -80,3 +80,14 @@ test "another board opens in its own window on a free port" {
         assert std.text.join(other.args, "|") == "open|/work/pitch deck|--port|0|--project|draft|--data-dir|/data/pitch|--dark"
     }
 }
+
+test "show folder uses the system file manager" {
+    let command = reveal_command("/work/pitch deck")
+    if std.os.target() is .Linux {
+        assert command.program == "xdg-open"
+        assert command.args == ["/work/pitch deck"]
+    } else {
+        assert command.program == "open"
+        assert command.args == ["-R", "/work/pitch deck"]
+    }
+}

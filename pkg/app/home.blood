@@ -437,7 +437,7 @@ fn Home.on_key(mut h: Home, mut ui: render.Ui, key: mac.Key, letter: str, text: 
             h.scroll_to_selection()
             return
         }
-        if is_edit_key(named) { return h.edit(mut ui, { mut e => edit_text(mut e, named, primary, shift, alt) }) }
+        if is_edit_key(named) { return h.edit(mut ui, { mut e => edit_text(mut e, named, primary, shift, alt, std.os.target() is .Linux) }) }
     }
     if primary { return h.on_shortcut(mut ui, letter, shift) }
     if typed(text) is .Some(t) { h.edit(mut ui, { mut e => e.insert_text(t) }) }
