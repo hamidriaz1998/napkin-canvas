@@ -85,14 +85,14 @@ The line for the Terminal does not lead to this warning, because macOS checks on
 
 ### Building it yourself
 
-You need the Xcode command line tools and [Blood](https://blood-lang.org) 0.0.19, the language the program is written in.
+You need the Xcode command line tools and [Blood](https://blood-lang.org) 0.0.23, the language the program is written in.
 
 ```bash
 git clone https://github.com/rassul-red/napkin-canvas && cd napkin-canvas
 
 # Blood, once
 curl -fsSL -o blood-install.sh https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh blood-install.sh --version 0.0.19
+sh blood-install.sh --version 0.0.23
 
 scripts/build-app.sh                                   # writes target/Napkin Canvas.app
 cp -R "target/Napkin Canvas.app" /Applications/        # if you want to keep it

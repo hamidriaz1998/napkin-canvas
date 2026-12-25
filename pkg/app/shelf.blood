@@ -52,7 +52,8 @@ pub fn Shelf.set_records(mut s: Shelf, records: [model.BoardRecord]) needs { sk.
         let entry = Entry { record: record.clone(), name: record.name(), place: model.display_path(record.folder), summary: .None, picture: .Waiting }
         if entry_of(old, record.folder) is .Some(at) && (try old.swap_remove(at)) is .Ok(known) {
             entry.picture = known.picture
-            if known.summary is .Some(summary) {
+            if known.summary is .Some(seen) {
+                let summary = seen
                 // The time it was opened comes from the list, not from the last look.
                 summary.record = record.clone()
                 entry.summary = .Some(summary)
