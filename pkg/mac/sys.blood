@@ -332,6 +332,8 @@ pub extern service Kit {
     // -- Metal --
     fn metal_device() -> Option<Owned> = "MTLCreateSystemDefaultDevice"
     fn color_space(name: Obj) -> Owned = "CGColorSpaceCreateWithName"
+    @target(os: "linux") fn gl_device() -> u64 = "nkg_window_device"
+    @target(os: "linux") fn gl_queue() -> u64 = "nkg_window_queue"
 
     // -- the panels' answer --
     @c_symbol("_NSConcreteGlobalBlock") fn global_block() -> std.ffi.Ptr<u8>

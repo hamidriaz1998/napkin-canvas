@@ -173,11 +173,15 @@ pub fn set_ime_cursor_area(x: f64, y: f64, width: f64, height: f64) needs { Sys 
 
 /// `id<MTLDevice>`, `id<MTLCommandQueue>` and `CAMetalLayer *`, valid until `close()`.
 pub fn metal_device() -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { handle_of(with_shell({ s => s.device })) } else { 0 }
+    if std.os.target() is .MacOs { return handle_of(with_shell({ s => s.device })) }
+    if std.os.target() is .Linux { return Kit.gl_device() }
+    0
 }
 
 pub fn metal_queue() -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { handle_of(with_shell({ s => s.commands })) } else { 0 }
+    if std.os.target() is .MacOs { return handle_of(with_shell({ s => s.commands })) }
+    if std.os.target() is .Linux { return Kit.gl_queue() }
+    0
 }
 
 pub fn metal_layer() -> u64 needs { Sys } {
