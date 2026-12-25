@@ -1,6 +1,6 @@
 # Napkin Canvas Architecture
 
-A native canvas for HTML artboards, written in [Blood](https://blood-lang.org). One program holds the macOS app, a headless server, an MCP bridge and the file commands. It has its own HTML and CSS engine; there is no browser and no JavaScript runtime in it.
+A native canvas for HTML artboards, written in [Blood](https://blood-lang.org). One program holds the app for macOS and Linux, a headless server, an MCP bridge and the file commands. It has its own HTML and CSS engine; there is no browser and no JavaScript runtime in it.
 
 ## Core design principles
 
@@ -17,6 +17,7 @@ Three things come from outside:
 
 - **The system** (`pkg/sk`): numbers that threads share, memory given back and, on macOS, where words are hyphenated. A few lines of C (`pkg/sk/native/shared.c`), because Blood has no variables that belong to the whole process, and calls of CoreFoundation.
 - **AppKit and Metal** (`pkg/mac`): the window, input events, input methods, menus, dialogs, the clipboard, and Metal in small calls. All of it is Blood that sends messages through the Objective-C runtime.
+- **Wayland and OpenGL ES** (`pkg/mac/native`), on Linux: the same functions of `pkg/mac`, answered by C. `linux_window.c` is the window, input, the clipboard, input methods and the dialogs of the desktop portal; `linux_gl.c` is EGL and the drawing calls. The libraries are opened when a window is, never linked, so the server and the file commands run where none of them is installed.
 - **Packages that come with Blood**: `brotli`, `image`, and `watch` with `walk` for changes in folders.
 
 There is no other library in the program. HTTPS requests that the program itself makes (Google Fonts, a remote server) go through the system's `curl`.
@@ -46,7 +47,7 @@ From the bottom up. A package may use only those above it in this table.
 | `vg` | SVG: shapes, paths, gradients, patterns, masks, clips, filters, text, `<use>`, images |
 | `paint` | Draws a layout into a recording of `gfx`: stacking order, backgrounds, borders, shadows, filters, blending, transforms |
 | `doc` | One loaded artboard: files and `data:` URLs (never the network), fonts, the engine run, inspect, hit testing, and the overflow report |
-| `gpu` | Plays `gfx` drawings on the graphics card with Metal, for the window: shapes with exact edges, letters from textures, paths from masks. What it has no way to draw, the CPU draws once. When it fails three times in a row, or cannot be used on a device, the CPU draws the whole window with `ras` until the program ends. `NAPKIN_GPU` tries that out: `cpu`, or `refuse`, which has `gpu` fail every time |
+| `gpu` | Plays `gfx` drawings on the graphics card with Metal, or on Linux with OpenGL ES (`program_gl.blood` has the same programs in GLSL), for the window: shapes with exact edges, letters from textures, paths from masks. What it has no way to draw, the CPU draws once. When it fails three times in a row, or cannot be used on a device, the CPU draws the whole window with `ras` until the program ends. `NAPKIN_GPU` tries that out: `cpu`, or `refuse`, which has `gpu` fail every time |
 | `pdfw` | Writes PDF: pages, paths, gradients, masks, images and font subsets, straight from memory to the file. Uses `gfx`, `ot` and `ras`, no foreign code |
 | `pdf` | Makes a PDF smaller (`lossless`, `share`) |
 | `render` | The picture and texture caches, PNG and PDF export, and all of the interface: the board, tool bars, panels and the home screen |
@@ -54,7 +55,7 @@ From the bottom up. A package may use only those above it in this table.
 | `web` | HTTP and SSE: connections, limits, streams |
 | `server` | Every operation an agent or the Web UI can call, presence, events and long polls, and the Web UI's files |
 | `mcp` | The stdio MCP bridge: tool names, schemas, descriptions and the `initialize` instructions |
-| `app` | The macOS app: event loop, input, Edit mode, home screen, saving, Metal frames |
+| `app` | The app: event loop, input, Edit mode, home screen, saving, frames |
 | `napkin` | The `napkin` binary and its commands |
 | `reftest` | A development tool: compares pairs of pages by their pixels, for `tools/wpt.py` and `tools/pages.py` |
 

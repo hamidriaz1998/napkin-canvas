@@ -1,6 +1,6 @@
 # The command line
 
-One program, `napkin`, does everything: it is the Mac app, the server, the bridge for agents and a set of commands for files. `napkin <command> --help` lists every option.
+One program, `napkin`, does everything: it is the app, the server, the bridge for agents and a set of commands for files. `napkin <command> --help` lists every option.
 
 On a Mac [the installer](../README.md#get-it-running) links it into `~/.local/bin`. If you took the app from the zip, make the link yourself: `mkdir -p ~/.local/bin && ln -s "/Applications/Napkin Canvas.app/Contents/MacOS/napkin" ~/.local/bin/napkin`. On Linux you [build it](../README.md#building-it-yourself).
 
@@ -24,7 +24,7 @@ On a Mac [the installer](../README.md#get-it-running) links it into `~/.local/bi
 | `napkin api OP [JSON]` | Calls one operation of the server and prints the answer. The JSON can be written on the line, read from stdin (`-`) or from a file (`@file.json`). Names of MCP tools such as `board_get` work too. `--fields` prints what the operation takes and needs no server. |
 | `napkin bench` | Measures the engine: see [Benchmarks](BENCHMARKS.md). |
 
-`shot`, `pdf`, `inspect` and `patch` work on files directly and need no server. Everything except the window also runs on Linux.
+`shot`, `pdf`, `inspect` and `patch` work on files directly and need no server. On Linux `napkin open` needs a Wayland session; everything else runs without one.
 
 An error prints `error: …` to stderr and ends with code 1. A wrong option ends with code 2. `napkin api` ends with code 1 when the server answers with an error.
 

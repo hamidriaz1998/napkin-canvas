@@ -60,7 +60,7 @@ The files are the design. There is no document format of our own and no cloud: a
 
 ## Get it running
 
-You need a Mac with Apple Silicon and macOS 15 or later. Paste this line into the Terminal:
+On Linux with Wayland, [build it yourself](#on-linux). On a Mac you need Apple Silicon and macOS 15 or later. Paste this line into the Terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rassul-red/napkin-canvas/main/install.sh | sh
@@ -99,6 +99,23 @@ cp -R "target/Napkin Canvas.app" /Applications/        # if you want to keep it
 ```
 
 `scripts/build.sh` builds only the program, `target/release/napkin`, on a Mac or on Linux.
+
+### On Linux
+
+The app opens a Wayland window and draws with OpenGL ES 3.1, or on the CPU where that is missing. Building needs `clang` and the headers of Wayland, EGL, OpenGL ES and xkbcommon. On Debian and Ubuntu:
+
+```bash
+sudo apt install clang libwayland-dev libegl-dev libgles-dev libxkbcommon-dev
+```
+
+Install Blood as above, then:
+
+```bash
+scripts/build.sh
+scripts/install-linux.sh                               # into ~/.local, with an entry for the app launcher
+```
+
+`scripts/install-linux.sh --uninstall` removes it. The dialogs for files and folders come from `xdg-desktop-portal`. X11 without Wayland is not supported.
 
 ### In a terminal
 
@@ -229,8 +246,8 @@ What is not our own work:
 
 - Much of it is translated from other projects and not invented here: Skia, HarfBuzz, FreeType, ICU and libjpeg-turbo. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) names each part and its licence.
 - Blood brings its standard library and four packages that we use: `image` (the usual PNG, JPEG, WebP, GIF and BMP files; `pix` adds ICO, damaged files, colour profiles and the JPEG writer), `brotli` (for WOFF2 fonts), `watch` and `walk` (changes in folders).
-- macOS gives the window (AppKit) and the graphics card (Metal). The system's `curl` makes HTTPS requests.
-- Three parts of the program are not in Blood: one C file of 97 lines ([`shared.c`](pkg/sk/native/shared.c)) for memory and for numbers that threads share, the programs for the graphics card in Metal's language, and the page for the browser in JavaScript.
+- macOS gives the window (AppKit) and the graphics card (Metal); on Linux it is Wayland and OpenGL ES. The system's `curl` makes HTTPS requests.
+- Three parts of the program are not in Blood: one C file of 97 lines ([`shared.c`](pkg/sk/native/shared.c)) for memory and for numbers that threads share, the programs for the graphics card in Metal's language and in GLSL, and the page for the browser in JavaScript. The Linux window adds C of its own in [`pkg/mac/native`](pkg/mac/native).
 
 [ARCHITECTURE.md](ARCHITECTURE.md) describes every package and how a page is drawn.
 
@@ -257,7 +274,7 @@ The Rust version is a little faster at changing a text in an open page. It also 
 
 - **No JavaScript in artboards.** What a script would draw is missing. Animations do not run: a page shows the state they end in.
 - **It is not Chrome.** The engine is our own and young. It passes 17,880 of the 18,184 tests (98%) that we count from [Web Platform Tests](https://web-platform-tests.org). [What looks different](docs/DIFFERENCES.md) lists what you can still notice. If a design has to match Chrome exactly, check it in Chrome.
-- **The app is for Macs with Apple Silicon and macOS 15 or later only.** Linux has the commands and the server. Other systems can use the board in a browser.
+- **The app is for Macs with Apple Silicon and macOS 15 or later, and for Linux with Wayland.** The Linux window is new and has been tried on one computer with an AMD graphics card. There is no download for Linux yet. Other systems can use the board in a browser.
 - **Apple has not checked the app.** There is no Apple developer account behind it, so it is not notarized. macOS refuses a copy from a browser until you [allow it](#with-the-zip).
 - **It is young.** This is version 0.2. The HTTP API, the tool names and `board.json` can still change. The green window button (full screen) and sleep and wake have not been tried by hand since the rewrite in Blood.
 - **You need your own coding agent.** The app does not contain one.
