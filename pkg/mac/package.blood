@@ -9,5 +9,9 @@ Package {
         macos: Link {
             frameworks: ["AppKit", "Metal", "QuartzCore", "Carbon"]
         }
+        linux: Link {
+            c_sources: ["native/linux_gl.c"]
+            libs: ["dl", "m", "pthread"]
+        }
     }
 }
