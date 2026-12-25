@@ -54,9 +54,12 @@ struct Pair {
     /// Frames asked for.
     asked: u64 = 0
 }
-fn Pair.new() -> Option<Pair> needs { gpu.Metal, sk.Lib } {
+fn Pair.new() -> Option<Pair> needs { gpu.Metal, sk.Lib, std.sys.Stdio } {
     let device = mac.metal.new_device()
-    if device == 0 { return .None }
+    if device == 0 {
+        std.sys.Stdio.write_out(std.bytes.of_str("skipped: no graphics device\n").view_of()) ?? ()
+        return .None
+    }
     let queue = mac.metal.new_queue(device)
     let ours = gpu.Gpu.new(device, queue) catch {
         gpu.GpuError.Refused(why) => {
