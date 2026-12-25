@@ -85,7 +85,7 @@ This list:  ~/.napkin/boards.json
 
 There are several ways to export a PDF, and all of them use the same writer, [`pdfw`](../pkg/pdfw):
 
-- in the app: the **PDF** button or `Cmd+E`
+- in the app: the **PDF** button or `Cmd+E` on macOS (`Ctrl+E` on Linux)
 - in the browser: the **PDF** button
 - `napkin pdf --compression MODE`
 - the MCP tool `export_pdf`
