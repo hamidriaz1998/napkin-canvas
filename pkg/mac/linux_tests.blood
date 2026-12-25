@@ -1,0 +1,54 @@
+namespace mac
+
+extern service LinuxHelpers {
+    @target(os: "linux") fn test_click_count(
+        last_ms: u64,
+        last_btn: u32,
+        last_x: f64,
+        last_y: f64,
+        last_count: u32,
+        now_ms: u64,
+        btn: u32,
+        x: f64,
+        y: f64,
+    ) -> u32 = "nkw_test_click_count"
+    @target(os: "linux") fn parse_uri_list(
+        @ptr src: [u8], src_len: u32, @ptr mut dst: [u8], dst_cap: u32,
+    ) -> u32 = "nkw_parse_uri_list"
+}
+
+test "click counting handles double, triple, timeout, distance and button change" {
+    if !(std.os.target() is .Linux) { return }
+    provide { LinuxHelpers } {
+        // Double click within 400ms and 5px.
+        assert LinuxHelpers.test_click_count(1000, 272, 10.0, 20.0, 1, 1250, 272, 12.0, 21.0) == 2
+        // Triple click.
+        assert LinuxHelpers.test_click_count(1250, 272, 12.0, 21.0, 2, 1500, 272, 12.0, 22.0) == 3
+        // Too slow (>400ms) resets to 1.
+        assert LinuxHelpers.test_click_count(1000, 272, 10.0, 20.0, 1, 1500, 272, 10.0, 20.0) == 1
+        // Too far (>5px) resets to 1.
+        assert LinuxHelpers.test_click_count(1000, 272, 10.0, 20.0, 1, 1100, 272, 20.0, 20.0) == 1
+        // Different button resets to 1.
+        assert LinuxHelpers.test_click_count(1000, 272, 10.0, 20.0, 1, 1100, 273, 10.0, 20.0) == 1
+    }
+}
+
+test "uri-list parser decodes local file URIs and rejects invalid ones" {
+    if !(std.os.target() is .Linux) { return }
+    provide { LinuxHelpers } {
+        let input = "# comment\r\nfile:///tmp/my%20deck\r\nhttp://example.com/nope\r\nfile://remote/bad\r\nfile://localhost/tmp/%D0%94\r\nfile:///bad%00path\r\n"
+        let src = std.bytes.of_str(input)
+        let dst = std.bytes.Bytes.zeroed(512)
+        let n = LinuxHelpers.parse_uri_list(src, src.len().to_u32(), mut dst.slice_mut(0, 512), 512)
+        let out_b = std.bytes.Bytes.with_capacity(n.to_u64())
+        let dv = dst.view_of()
+        for i in 0..n.to_u64() { out_b.push_byte(dv[i]) }
+        let paths = split_paths(out_b.view_of())
+        assert paths.len() == 2
+        assert paths[0] == "/tmp/my deck"
+        assert paths[1] == "/tmp/Д"
+        let empty = std.bytes.of_str("")
+        let e_dst = std.bytes.Bytes.zeroed(16)
+        assert LinuxHelpers.parse_uri_list(empty, 0, mut e_dst.slice_mut(0, 16), 16) == 0
+    }
+}
