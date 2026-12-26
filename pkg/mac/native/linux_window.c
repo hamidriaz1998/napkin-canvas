@@ -283,6 +283,8 @@ typedef struct {
     int sel_has_utf8;
     int sel_has_plain;
     int sel_has_utf8_string;
+    int sel_has_uri;
+    int sel_has_png;
     struct wl_data_offer *dnd_offer;
     int dnd_has_uri;
     struct wl_data_source *clip_source;
@@ -1639,6 +1641,7 @@ typedef struct {
     int has_plain;
     int has_utf8_string;
     int has_uri;
+    int has_png;
 } NkwOfferData;
 
 static void nkw_offer_destroy(struct wl_data_offer *offer) {
@@ -1656,6 +1659,7 @@ static void on_offer_offer(void *data, struct wl_data_offer *offer, const char *
     else if (strcmp(mime, "text/plain") == 0) od->has_plain = 1;
     else if (strcmp(mime, "UTF8_STRING") == 0) od->has_utf8_string = 1;
     else if (strcmp(mime, "text/uri-list") == 0) od->has_uri = 1;
+    else if (strcmp(mime, "image/png") == 0) od->has_png = 1;
 }
 
 static void on_offer_source_actions(void *data, struct wl_data_offer *offer, uint32_t actions) {
@@ -1672,7 +1676,8 @@ static const struct wl_data_offer_listener offer_listener = {
     .action = on_offer_action,
 };
 
-static char *nkw_read_offer(struct wl_data_offer *offer, const char *mime, uint32_t *out_len) {
+// Reads at most `most` bytes. A result of that length may be cut short.
+static char *nkw_read_offer(struct wl_data_offer *offer, const char *mime, uint32_t most, uint32_t *out_len) {
     *out_len = 0;
     if (!offer || !mime || !g_nkw.display) return NULL;
     int fds[2];
@@ -1698,16 +1703,16 @@ static char *nkw_read_offer(struct wl_data_offer *offer, const char *mime, uint3
             break;
         }
         if (pfd.revents & (POLLIN | POLLHUP)) {
-            if (len + 4096 > cap) {
-                if (cap >= NKW_MAX_TEXT) break;
+            if (len >= most) break;
+            if (len + 4096 > cap && cap < most) {
                 size_t ncap = cap * 2;
-                if (ncap > NKW_MAX_TEXT) ncap = NKW_MAX_TEXT;
+                if (ncap > most) ncap = most;
                 char *nb = realloc(buf, ncap);
                 if (!nb) break;
                 buf = nb;
                 cap = ncap;
             }
-            ssize_t r = read(fds[0], buf + len, cap - len);
+            ssize_t r = read(fds[0], buf + len, (cap < most ? cap : most) - len);
             if (r > 0) {
                 len += (size_t)r;
                 continue;
@@ -1771,7 +1776,7 @@ static void on_data_drop(void *data, struct wl_data_device *dev) {
     if (!g_nkw.dnd_offer) return;
     if (g_nkw.dnd_has_uri) {
         uint32_t raw_len = 0;
-        char *raw = nkw_read_offer(g_nkw.dnd_offer, "text/uri-list", &raw_len);
+        char *raw = nkw_read_offer(g_nkw.dnd_offer, "text/uri-list", NKW_MAX_TEXT, &raw_len);
         if (raw && raw_len > 0) {
             uint32_t cap = raw_len + 16;
             uint8_t *paths = malloc(cap);
@@ -1803,12 +1808,16 @@ static void on_data_selection(void *data, struct wl_data_device *dev, struct wl_
     g_nkw.sel_has_utf8 = 0;
     g_nkw.sel_has_plain = 0;
     g_nkw.sel_has_utf8_string = 0;
+    g_nkw.sel_has_uri = 0;
+    g_nkw.sel_has_png = 0;
     if (offer) {
         NkwOfferData *od = (NkwOfferData *)wl_proxy_get_user_data((struct wl_proxy *)offer);
         if (od) {
             g_nkw.sel_has_utf8 = od->has_utf8;
             g_nkw.sel_has_plain = od->has_plain;
             g_nkw.sel_has_utf8_string = od->has_utf8_string;
+            g_nkw.sel_has_uri = od->has_uri;
+            g_nkw.sel_has_png = od->has_png;
         }
     }
 }
@@ -2776,11 +2785,54 @@ int32_t nkw_clipboard_begin(void) {
     else if (g_nkw.sel_has_plain) mime = "text/plain";
     if (!g_nkw.sel_offer || !mime) return -1;
     uint32_t len = 0;
-    char *buf = nkw_read_offer(g_nkw.sel_offer, mime, &len);
+    char *buf = nkw_read_offer(g_nkw.sel_offer, mime, NKW_MAX_TEXT, &len);
     if (!buf) return -1;
     g_nkw.clip_read_buf = buf;
     g_nkw.clip_read_len = len;
     return (int32_t)len;
+}
+
+// Copied files as paths with a zero byte after each, for nkw_clipboard_take. Returns their length.
+int32_t nkw_clipboard_files(void) {
+    free(g_nkw.clip_read_buf);
+    g_nkw.clip_read_buf = NULL;
+    g_nkw.clip_read_len = 0;
+    if (!g_nkw.open || !g_nkw.sel_offer || !g_nkw.sel_has_uri) return 0;
+    uint32_t len = 0;
+    char *raw = nkw_read_offer(g_nkw.sel_offer, "text/uri-list", NKW_MAX_TEXT, &len);
+    if (!raw) return 0;
+    char *paths = malloc((size_t)len + 16);
+    if (paths) {
+        g_nkw.clip_read_len = nkw_parse_uri_list((const uint8_t *)raw, len, (uint8_t *)paths, len + 16);
+        g_nkw.clip_read_buf = paths;
+    }
+    free(raw);
+    return (int32_t)g_nkw.clip_read_len;
+}
+
+// The copied PNG file, for nkw_clipboard_take. Returns its length, 0 for none, -1 above `most`.
+int32_t nkw_clipboard_png(uint32_t most) {
+    free(g_nkw.clip_read_buf);
+    g_nkw.clip_read_buf = NULL;
+    g_nkw.clip_read_len = 0;
+    if (!g_nkw.open || !g_nkw.sel_offer || !g_nkw.sel_has_png || most >= INT32_MAX) return 0;
+    uint32_t len = 0;
+    char *buf = nkw_read_offer(g_nkw.sel_offer, "image/png", most + 1, &len);
+    if (!buf) return 0;
+    if (len > most) {
+        free(buf);
+        return -1;
+    }
+    g_nkw.clip_read_buf = buf;
+    g_nkw.clip_read_len = len;
+    return (int32_t)len;
+}
+
+uint32_t nkw_local_time(uint8_t *buf, uint32_t cap) {
+    time_t now = time(NULL);
+    struct tm t;
+    if (!localtime_r(&now, &t)) return 0;
+    return (uint32_t)strftime((char *)buf, cap, "%Y-%m-%d-%H%M%S", &t);
 }
 
 uint32_t nkw_clipboard_take(uint8_t *buf, uint32_t cap) {
