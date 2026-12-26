@@ -7,6 +7,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     clang \
     curl \
     git \
+    libegl-dev \
+    libgles-dev \
+    libwayland-dev \
+    libxkbcommon-dev \
     xz-utils \
     && rm -rf /var/lib/apt/lists/*
 

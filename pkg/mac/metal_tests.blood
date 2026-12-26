@@ -13,6 +13,29 @@ vertex Corner corner(uint v [[vertex_id]], uint i [[instance_id]], constant floa
 fragment float4 pixel(Corner in [[stage_in]], constant float2& view [[buffer(0)]]) { return view.x > 0 ? in.color : 0; }
 "###
 
+const TWO_QUADS_GL: str = r###"
+precision highp float;
+struct Item { vec4 box; vec4 color; };
+layout(std140, binding = 0) uniform ViewBlock { vec2 view; };
+#ifdef NK_VS_corner
+uniform uint nk_base_instance;
+layout(std430, binding = 1) readonly buffer ItemBuf { Item items[]; };
+flat out vec4 v_color;
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    vec2 p = mix(items[i].box.xy, items[i].box.zw, vec2(float(v & 1u), float(v >> 1u)));
+    gl_Position = vec4(p.x / view.x * 2.0 - 1.0, p.y / view.y * 2.0 - 1.0, 0.0, 1.0);
+    v_color = items[i].color;
+}
+#endif
+#ifdef NK_FS_pixel
+flat in vec4 v_color;
+out vec4 out_color;
+void main() { out_color = view.x > 0.0 ? v_color : vec4(0.0); }
+#endif
+"###
+
 priv fn floats(numbers: [f32]) -> Vec<u8> {
     let out: Vec<u8> = []
     for n in numbers {
@@ -32,12 +55,17 @@ priv fn all_refused() needs { mac.Metal } {
 }
 
 test "Metal draws quads, copies pixels and refuses what does not fit" {
-    provide { mac.Metal } {
-        if !(std.os.target() is .MacOs) {
+    provide { mac.Metal, std.sys.Host } {
+        let is_linux = std.os.target() is .Linux
+        if !(std.os.target() is .MacOs) && !is_linux {
             all_refused()
             return
         }
         let device = new_device()
+        if device == 0 && is_linux {
+            std.sys.Stdio.write_out(std.bytes.of_str("skipped: no graphics device\n").view_of()) ?? ()
+            return
+        }
         assert device != 0
         let queue = new_queue(device)
         assert queue != 0
@@ -45,9 +73,11 @@ test "Metal draws quads, copies pixels and refuses what does not fit" {
         assert most >= 8192
 
         let why = ""
-        assert new_library(device, "fragment float4 broken() { return nonsense; }", mut why) == 0
+        let broken = if is_linux { "void main() { out_color = nonsense; }" } else { "fragment float4 broken() { return nonsense; }" }
+        let quads_src = if is_linux { TWO_QUADS_GL } else { TWO_QUADS }
+        assert new_library(device, broken, mut why) == 0
         assert why.contains("nonsense")
-        let library = new_library(device, TWO_QUADS, mut why)
+        let library = new_library(device, quads_src, mut why)
         assert library != 0
         assert new_pipeline(library, "corner", "missing", mac.PX_COLOR, mac.DRAW_OVER) == 0
         let quads_over = new_pipeline(library, "corner", "pixel", mac.PX_COLOR, mac.DRAW_OVER)

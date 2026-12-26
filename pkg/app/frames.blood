@@ -16,8 +16,8 @@ pub struct Frames {
     failures: u64 = 0
     /// Why the CPU began to draw, until somebody has said it in the terminal: not everybody who draws can.
     pub notice: Option<str> = .None
-    /// The textures are gone: whoever uploaded some has to do it again.
-    pub lost: bool = false
+    /// How often all textures were lost: whoever uploaded some before has to do it again.
+    pub losses: u64 = 0
     /// Of the last frame: waiting for a drawable, then drawing and flushing it.
     pub waited_ns: u64 = 0
     pub drew_ns: u64 = 0
@@ -34,7 +34,14 @@ pub struct Frame {
 
 pub fn Frames.new() -> Frames needs { Drawing, std.sys.Env } fails { AppError } {
     let way = std.sys.Env.var("NAPKIN_GPU") ?? ""
-    if mac.metal_device() == 0 || mac.metal_queue() == 0 { fail AppError.Metal("no graphics device") }
+    if mac.metal_device() == 0 || mac.metal_queue() == 0 {
+        if std.os.target() is .Linux {
+            let f = Frames { refuses: way == "refuse" }
+            f.notice = .Some(if way == "cpu" { "NAPKIN_GPU asks for it" } else { "no graphics device" })
+            return f
+        }
+        fail AppError.Metal("no graphics device")
+    }
     Frames.on(mac.metal_device(), mac.metal_queue(), way)
 }
 /// `gpu` on this device, or the CPU when it cannot be used there. `way` is what `NAPKIN_GPU` says: `cpu` for the CPU at
@@ -89,7 +96,23 @@ pub fn Frames.begin(mut f: Frames) -> Option<Frame> needs { mac.Sys, mac.Waker }
 pub fn Frames.finish(mut f: Frames, move frame: Frame, ui: render.Ui) needs { Drawing } {
     let Frame { drawable, canvas } = move frame
     let p = canvas.finish()
-    let drawn = f.paint(mac.metal_device(), mac.metal_queue(), drawable.texture, drawable.width.to_i32(), drawable.height.to_i32(), p, ui.images)
+    let w = drawable.width.to_i32()
+    let h = drawable.height.to_i32()
+    if mac.metal_device() == 0 && drawable.texture == 0 {
+        let px = shot.window_pixels(p, ui.images, w, h)
+        let drawn = !px.is_empty() && mac.present_pixels(drawable.width, drawable.height, px)
+        f.drew_ns = mac.now_ns() - f.began_ns
+        if drawn {
+            f.failures = 0
+            f.shown += 1
+            return
+        }
+        f.failures += 1
+        mac.discard_drawable()
+        if f.failures <= MOST_FAILURES * 2 { mac.request_redraw() }
+        return
+    }
+    let drawn = f.paint(mac.metal_device(), mac.metal_queue(), drawable.texture, w, h, p, ui.images)
     f.drew_ns = mac.now_ns() - f.began_ns
     if drawn {
         f.shown += 1
@@ -113,7 +136,7 @@ fn Frames.paint(mut f: Frames, device: u64, queue: u64, target: u64, w: i32, h: 
     }
     f.failures += 1
     if !f.own.is_empty() && (f.own[0].is_broken() || f.failures >= MOST_FAILURES) {
-        f.lost = true
+        f.losses += 1
         if (try f.own.pop()) is .Ok(old) { old.free() }
         if f.failures >= MOST_FAILURES || !f.start(device, queue) { f.notice = .Some("the graphics card failed, frames in a row: ${f.failures}") }
     }
@@ -133,8 +156,22 @@ priv fn paint_by_cpu(device: u64, queue: u64, target: u64, w: i32, h: i32, p: gf
     done
 }
 
-/// Window size in points.
+/// How high the row of tabs is: the window buttons are in its middle.
+priv fn strip_height() -> f64 needs { mac.Sys } {
+    let middle = mac.title_bar().middle
+    if middle > 0.0 { std.f64.clamp((middle * 2.0).round(), 38.0, 52.0) } else { 40.0 }
+}
+
+/// The size of what is under the row of tabs, in points: that of the home screen and of a board.
 priv fn viewport() -> (f64, f64) needs { mac.Sys } {
+    let (w, h) = window_size()
+    (w, std.f64.max(h - strip_height(), 0.0))
+}
+
+priv fn window_size() -> (f64, f64) needs { mac.Sys } {
     let size = mac.surface_size()
     (size.width.to_f64() / size.scale, size.height.to_f64() / size.scale)
 }
+
+/// Says where the text being typed is, in a home screen or a board.
+priv fn place_ime(x: f64, y: f64, w: f64, h: f64) needs { mac.Sys } { mac.set_ime_cursor_area(x, y + strip_height(), w, h) }

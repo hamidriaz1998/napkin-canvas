@@ -89,7 +89,8 @@ priv const P_EDGE: u64 = 4
 pub fn Gpu.new(device: u64, queue: u64) -> Gpu needs { Metal } fails { GpuError } {
     if device == 0 || queue == 0 { fail GpuError.Refused("no graphics device") }
     let why = ""
-    let library = mac.metal.new_library(device, PROGRAM, mut why)
+    let source = if std.os.target() is .Linux { PROGRAM_GL } else { PROGRAM }
+    let library = mac.metal.new_library(device, source, mut why)
     if library == 0 { fail GpuError.Refused(why) }
     let pipes: Vec<u64> = []
     for (v, f, format, how) in [

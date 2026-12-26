@@ -1,0 +1,465 @@
+/// What runs on the graphics card, in GLSL ES 3.10. Mirrors `program.blood` with the `std430` /
+/// `std140` layouts of `list.blood`. Each entry point is compiled once via `#ifdef NK_VS_<name>` or
+/// `#ifdef NK_FS_<name>`.
+namespace gpu
+
+const PROGRAM_GL: str = r###"
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+
+struct Shape {
+    vec4 outer, inner, outer_r, inner_r;
+    vec4 color;
+    vec4 turn;
+    vec4 to_paint;
+    vec2 paint_at;
+    vec2 mask;
+    vec4 info;
+    vec4 part;
+    uint kind;
+    uint clip;
+    vec2 spare;
+};
+struct Clip { vec4 rect; uint first; uint count; uvec2 spare; };
+struct Hole { vec4 rect, radii, turn; vec2 mask; uint kind; uint spare; };
+struct Stop { vec4 color; float at; float spare0; float spare1; float spare2; };
+struct Glyph { vec2 at; uint size; uint from; uint color; uint clip; uint kind; uint spare; };
+struct Piece { vec2 a; vec2 b; vec4 box; vec2 shift; float half_width; float turns; vec2 next; vec2 spare; };
+
+const uint PAINT = 7u, MASKED = 8u, EVEN_ODD = 16u, HARD = 32u, NEAREST = 64u, ALPHA_LAST = 128u, CENTERS = 1024u;
+const float PI = 3.14159265358979323846;
+
+layout(std140, binding = 0) uniform FrameBlock {
+    vec2 u_size;
+    vec2 u_origin;
+};
+
+#if defined(NK_VS_shape_corner) || defined(NK_VS_glyph_corner) || defined(NK_VS_dot_corner) || defined(NK_VS_pen_corner) || defined(NK_VS_edge_corner)
+uniform uint nk_base_instance;
+
+// No Y flip here: clip y = -1 maps to FBO row 0, matching Metal's top-left texture origin and gl_FragCoord.y = 0.5.
+vec4 on_screen(vec2 at) {
+    vec2 q = (at - u_origin) / u_size * 2.0 - 1.0;
+    return vec4(q.x, q.y, 0.0, 1.0);
+}
+#endif
+
+float sat(float x) { return clamp(x, 0.0, 1.0); }
+vec2 sat2(vec2 x) { return clamp(x, vec2(0.0), vec2(1.0)); }
+
+float in_box(vec2 p, vec4 r) {
+    vec2 s = sat2(min(p + 0.5, r.zw) - max(p - 0.5, r.xy));
+    return s.x * s.y;
+}
+
+float in_round_box(vec2 p, vec4 r, vec4 radii) {
+    vec2 c = (r.xy + r.zw) * 0.5;
+    vec2 side = p.x < c.x ? radii.xw : radii.yz;
+    float k = p.y < c.y ? side.x : side.y;
+    if (k > 0.0) {
+        vec2 q = abs(p - c) - (r.zw - r.xy) * 0.5 + k;
+        if (q.x > 0.0 && q.y > 0.0) return sat(0.5 + k - length(q));
+    }
+    return in_box(p, r);
+}
+
+bool holds(vec2 p, vec4 r, vec4 radii) {
+    if (!(all(greaterThanEqual(p, r.xy)) && all(lessThan(p, r.zw)))) return false;
+    vec2 c = (r.xy + r.zw) * 0.5;
+    vec2 side = p.x < c.x ? radii.xw : radii.yz;
+    float k = p.y < c.y ? side.x : side.y;
+    vec2 q = abs(p - c) - (r.zw - r.xy) * 0.5 + k;
+    return !(k > 0.0 && q.x > 0.0 && q.y > 0.0) || length(q) <= k;
+}
+
+vec2 into(vec2 p, vec4 turn) {
+    vec2 d = p - turn.zw;
+    return vec2(d.x * turn.x + d.y * turn.y, d.y * turn.x - d.x * turn.y);
+}
+
+float wound(float v, uint kind) {
+    v = abs(v);
+    if ((kind & EVEN_ODD) != 0u) {
+        v = mod(v, 2.0);
+        v = v > 1.0 ? 2.0 - v : v;
+    }
+    v = min(v, 1.0);
+    return (kind & HARD) != 0u ? step(0.5, v) : v;
+}
+
+vec4 read_rgba_f(sampler2D s, vec2 p) {
+    if (!(p.x >= 0.0 && p.y >= 0.0)) return vec4(0.0);
+    ivec2 ip = ivec2(p);
+    ivec2 sz = textureSize(s, 0);
+    if (ip.x >= sz.x || ip.y >= sz.y) return vec4(0.0);
+    return texelFetch(s, ip, 0);
+}
+
+float read_r_f(sampler2D s, vec2 p) {
+    if (!(p.x >= 0.0 && p.y >= 0.0)) return 0.0;
+    ivec2 ip = ivec2(p);
+    ivec2 sz = textureSize(s, 0);
+    if (ip.x >= sz.x || ip.y >= sz.y) return 0.0;
+    return texelFetch(s, ip, 0).r;
+}
+
+// ---- shape_corner / shape_pixel ----
+
+#ifdef NK_VS_shape_corner
+layout(std430, binding = 1) readonly buffer ShapeBuf { Shape shapes[]; };
+layout(std430, binding = 2) readonly buffer ClipBuf { Clip clips[]; };
+flat out uint v_id;
+
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    Shape s = shapes[i];
+    vec2 k = vec2(float(v & 1u), float(v >> 1u));
+    vec4 r = s.outer + vec4(-1.0, -1.0, 1.0, 1.0);
+    vec2 p;
+    if (s.turn.y == 0.0) {
+        vec4 c = clips[s.clip].rect;
+        vec2 lo = max(r.xy + s.turn.zw, floor(c.xy));
+        vec2 hi = min(r.zw + s.turn.zw, ceil(c.zw));
+        p = mix(lo, max(lo, hi), k);
+    } else {
+        vec2 q = mix(r.xy, r.zw, k);
+        p = vec2(q.x * s.turn.x - q.y * s.turn.y, q.x * s.turn.y + q.y * s.turn.x) + s.turn.zw;
+    }
+    gl_Position = on_screen(p);
+    v_id = i;
+}
+#endif
+
+#ifdef NK_FS_shape_pixel
+layout(std430, binding = 1) readonly buffer ShapeBuf { Shape shapes[]; };
+layout(std430, binding = 2) readonly buffer ClipBuf { Clip clips[]; };
+layout(std430, binding = 3) readonly buffer HoleBuf { Hole holes[]; };
+layout(std430, binding = 4) readonly buffer StopBuf { Stop stops[]; };
+layout(binding = 0) uniform sampler2D u_image_clamp;
+layout(binding = 1) uniform sampler2D u_sums;
+layout(binding = 3) uniform sampler2D u_image_repeat;
+layout(binding = 4) uniform sampler2D u_image_mirror;
+#ifdef NK_HAS_BORDER_CLAMP
+layout(binding = 5) uniform sampler2D u_image_border;
+#endif
+flat in uint v_id;
+out vec4 out_color;
+
+float let_through(uint id, vec2 at) {
+    Clip c = clips[id];
+    float k = in_box(at, c.rect);
+    for (uint i = c.first; i < c.first + c.count && k > 0.0; i++) {
+        Hole h = holes[i];
+        float a;
+        if ((h.kind & MASKED) != 0u) {
+            bool inside = all(greaterThan(at, h.rect.xy)) && all(lessThan(at, h.rect.zw));
+            a = inside ? wound(read_r_f(u_sums, at + h.mask), h.kind) : 0.0;
+        } else {
+            a = in_round_box(into(at, h.turn), h.rect, h.radii);
+        }
+        k *= (h.kind & 1u) != 0u ? 1.0 - a : a;
+    }
+    return k;
+}
+
+vec4 gradient(vec2 q, Shape s) {
+    uint paint = s.kind & PAINT;
+    float t;
+    if (paint == 2u) {
+        t = q.x;
+    } else if (paint == 3u) {
+        t = length(q) * s.part.x + s.part.y;
+    } else {
+        float ang = (q.x == 0.0 && q.y == 0.0) ? 0.0 : atan(q.y, q.x);
+        float turn = ang / (2.0 * PI);
+        t = (turn < 0.0 ? turn + 1.0 : turn) * s.part.x + s.part.y;
+    }
+    uint tile = (s.kind >> 8u) & 3u;
+    if (tile == 3u && (t < 0.0 || t > 1.0)) return vec4(0.0);
+    if (tile == 1u) t = fract(t);
+    if (tile == 2u) {
+        t = mod(abs(t), 2.0);
+        t = t > 1.0 ? 2.0 - t : t;
+    }
+    uint base = uint(s.info.x);
+    uint n = uint(s.info.y);
+    if (n == 0u) return vec4(0.0);
+    uint i = 0u;
+    while (i < n && t >= stops[base + i].at) i++;
+    vec4 c;
+    if (i == 0u) c = stops[base].color;
+    else if (i == n) c = stops[base + n - 1u].color;
+    else {
+        Stop a = stops[base + i - 1u];
+        Stop b = stops[base + i];
+        c = mix(a.color, b.color, (t - a.at) / (b.at - a.at));
+    }
+    if ((s.kind & ALPHA_LAST) != 0u) c.rgb *= c.a;
+    return c;
+}
+
+vec4 picture(vec2 q, Shape s) {
+    q = clamp(q, s.part.xy, s.part.zw);
+    if ((s.kind & NEAREST) != 0u) q = floor(q) + 0.5;
+    vec2 uv = q * s.info.xy;
+    float lod = s.info.z;
+    uint tile = (s.kind >> 8u) & 3u;
+    if (tile == 0u) return textureLod(u_image_clamp, uv, lod);
+    if (tile == 1u) return textureLod(u_image_repeat, uv, lod);
+    if (tile == 2u) return textureLod(u_image_mirror, uv, lod);
+#ifdef NK_HAS_BORDER_CLAMP
+    return textureLod(u_image_border, uv, lod);
+#else
+    vec2 dim = 1.0 / s.info.xy;
+    float wx = sat(min(q.x + 0.5, dim.x - q.x + 0.5));
+    float wy = sat(min(q.y + 0.5, dim.y - q.y + 0.5));
+    return textureLod(u_image_clamp, uv, lod) * (wx * wy);
+#endif
+}
+
+void main() {
+    Shape s = shapes[v_id];
+    vec2 at = gl_FragCoord.xy + u_origin;
+    float k;
+    if ((s.kind & MASKED) != 0u) {
+        k = in_box(at, s.outer) * wound(read_r_f(u_sums, at + s.mask), s.kind);
+    } else {
+        vec2 p = into(at, s.turn);
+        k = in_round_box(p, s.outer, s.outer_r);
+        if (s.inner.x < s.inner.z) k = max(0.0, k - in_round_box(p, s.inner, s.inner_r));
+        if ((s.kind & HARD) != 0u) {
+            k = holds(p, s.outer, s.outer_r) && !(s.inner.x < s.inner.z && holds(p, s.inner, s.inner_r)) ? 1.0 : 0.0;
+        }
+        if ((s.kind & CENTERS) != 0u) {
+            k = all(greaterThanEqual(p, s.outer.xy)) && all(lessThan(p, s.outer.zw)) ? 1.0 : 0.0;
+        }
+    }
+    k *= let_through(s.clip, at);
+    uint paint = s.kind & PAINT;
+    if (paint == 0u) {
+        out_color = s.color * k;
+        return;
+    }
+    vec2 q = vec2(dot(s.to_paint.xz, at), dot(s.to_paint.yw, at)) + s.paint_at;
+    if (paint == 5u) {
+        out_color = s.color * picture(q, s).a * k;
+        return;
+    }
+    out_color = (paint == 1u ? picture(q, s) : gradient(q, s)) * s.color.a * k;
+}
+#endif
+
+// ---- glyph_corner / glyph_pixel ----
+
+#ifdef NK_VS_glyph_corner
+layout(std430, binding = 1) readonly buffer GlyphBuf { Glyph glyphs[]; };
+layout(std430, binding = 2) readonly buffer ClipBuf { Clip clips[]; };
+out vec2 v_texel;
+flat out vec4 v_color;
+flat out uint v_clip;
+flat out uint v_kind;
+
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    Glyph g = glyphs[i];
+    vec2 at = g.at;
+    vec4 c = clips[g.clip].rect;
+    vec2 lo = max(at, floor(c.xy));
+    vec2 hi = min(at + vec2(float(g.size & 0xffffu), float(g.size >> 16u)), ceil(c.zw));
+    vec2 p = mix(lo, max(lo, hi), vec2(float(v & 1u), float(v >> 1u)));
+    gl_Position = on_screen(p);
+    v_texel = p - at + vec2(float(g.from & 0xffffu), float(g.from >> 16u));
+    v_color = unpackUnorm4x8(g.color);
+    v_clip = g.clip;
+    v_kind = g.kind;
+}
+#endif
+
+#ifdef NK_FS_glyph_pixel
+layout(std430, binding = 2) readonly buffer ClipBuf { Clip clips[]; };
+layout(std430, binding = 3) readonly buffer HoleBuf { Hole holes[]; };
+layout(binding = 0) uniform sampler2D u_coverage;
+layout(binding = 1) uniform sampler2D u_sums;
+layout(binding = 2) uniform sampler2D u_colors;
+in vec2 v_texel;
+flat in vec4 v_color;
+flat in uint v_clip;
+flat in uint v_kind;
+out vec4 out_color;
+
+float let_through(uint id, vec2 at) {
+    Clip c = clips[id];
+    float k = in_box(at, c.rect);
+    for (uint i = c.first; i < c.first + c.count && k > 0.0; i++) {
+        Hole h = holes[i];
+        float a;
+        if ((h.kind & MASKED) != 0u) {
+            bool inside = all(greaterThan(at, h.rect.xy)) && all(lessThan(at, h.rect.zw));
+            a = inside ? wound(read_r_f(u_sums, at + h.mask), h.kind) : 0.0;
+        } else {
+            a = in_round_box(into(at, h.turn), h.rect, h.radii);
+        }
+        k *= (h.kind & 1u) != 0u ? 1.0 - a : a;
+    }
+    return k;
+}
+
+void main() {
+    float k = let_through(v_clip, gl_FragCoord.xy + u_origin);
+    if (v_kind == 1u) {
+        out_color = read_rgba_f(u_colors, v_texel) * v_color.a * k;
+    } else {
+        out_color = v_color * read_r_f(u_coverage, v_texel) * k;
+    }
+}
+#endif
+
+// ---- dot_corner / dot_pixel ----
+
+#if defined(NK_VS_dot_corner) || defined(NK_FS_dot_pixel)
+layout(std140, binding = 5) uniform DotsBlock {
+    vec4 d_color;
+    vec4 d_m;
+    vec2 d_at;
+    float d_half_size;
+    uint d_round;
+    uint d_clip;
+    uint d_spare0;
+    uint d_spare1;
+    uint d_spare2;
+};
+#endif
+
+#ifdef NK_VS_dot_corner
+layout(std430, binding = 1) readonly buffer PointBuf { vec2 points[]; };
+flat out vec2 v_at;
+
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    mat2 m = mat2(d_m.xy, d_m.zw);
+    vec2 at = m * points[i] + d_at;
+    vec2 corner = (vec2(float(v & 1u), float(v >> 1u)) * 2.0 - 1.0) * (d_half_size + 1.0);
+    gl_Position = on_screen(at + corner);
+    v_at = at;
+}
+#endif
+
+#ifdef NK_FS_dot_pixel
+layout(std430, binding = 2) readonly buffer ClipBuf { Clip clips[]; };
+layout(std430, binding = 3) readonly buffer HoleBuf { Hole holes[]; };
+layout(binding = 1) uniform sampler2D u_sums;
+flat in vec2 v_at;
+out vec4 out_color;
+
+float let_through(uint id, vec2 at) {
+    Clip c = clips[id];
+    float k = in_box(at, c.rect);
+    for (uint i = c.first; i < c.first + c.count && k > 0.0; i++) {
+        Hole h = holes[i];
+        float a;
+        if ((h.kind & MASKED) != 0u) {
+            bool inside = all(greaterThan(at, h.rect.xy)) && all(lessThan(at, h.rect.zw));
+            a = inside ? wound(read_r_f(u_sums, at + h.mask), h.kind) : 0.0;
+        } else {
+            a = in_round_box(into(at, h.turn), h.rect, h.radii);
+        }
+        k *= (h.kind & 1u) != 0u ? 1.0 - a : a;
+    }
+    return k;
+}
+
+void main() {
+    vec2 at = gl_FragCoord.xy + u_origin;
+    vec4 r = vec4(v_at - d_half_size, v_at + d_half_size);
+    float k = in_round_box(at, r, d_round != 0u ? vec4(d_half_size) : vec4(0.0));
+    out_color = d_color * k * let_through(d_clip, at);
+}
+#endif
+
+// ---- Masks: pen_corner / pen_pixel, edge_corner / edge_pixel ----
+
+#ifdef NK_VS_pen_corner
+layout(std430, binding = 1) readonly buffer PieceBuf { Piece pieces[]; };
+flat out uint v_id;
+
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    Piece p = pieces[i];
+    float w = p.half_width + 1.0;
+    vec2 lo = max(min(p.a, p.b) - w, p.box.xy);
+    vec2 hi = min(max(p.a, p.b) + w, p.box.zw);
+    vec2 q = mix(lo, max(lo, hi), vec2(float(v & 1u), float(v >> 1u)));
+    gl_Position = on_screen(q + p.shift);
+    v_id = i;
+}
+#endif
+
+#ifdef NK_FS_pen_pixel
+layout(std430, binding = 1) readonly buffer PieceBuf { Piece pieces[]; };
+flat in uint v_id;
+out vec4 out_color;
+
+float pen_reach(vec2 at, vec2 a, vec2 b, float half_width, out float t) {
+    vec2 d = b - a;
+    vec2 q = at - a;
+    float len = dot(d, d);
+    t = len > 0.0 ? sat(dot(q, d) / len) : 0.0;
+    float away = length(q - d * t);
+    return sat(min(away + 0.5, half_width) - max(away - 0.5, -half_width));
+}
+
+void main() {
+    Piece p = pieces[v_id];
+    vec2 at = gl_FragCoord.xy - p.shift;
+    float t;
+    float k = pen_reach(at, p.a, p.b, p.half_width, t);
+    if (p.turns > 0.0 && t < 1.0) {
+        float u;
+        float j = pen_reach(at, p.b, p.next, p.half_width, u);
+        if (u > 0.0) k += j - k * j;
+    }
+    out_color = vec4(k, 0.0, 0.0, 0.0);
+}
+#endif
+
+#ifdef NK_VS_edge_corner
+layout(std430, binding = 1) readonly buffer PieceBuf { Piece pieces[]; };
+flat out uint v_id;
+
+void main() {
+    uint v = uint(gl_VertexID);
+    uint i = uint(gl_InstanceID) + nk_base_instance;
+    Piece p = pieces[i];
+    vec2 lo = max(floor(min(p.a, p.b)), p.box.xy);
+    vec2 hi = vec2(p.box.z, min(ceil(max(p.a.y, p.b.y)), p.box.w));
+    vec2 q = mix(lo, max(lo, hi), vec2(float(v & 1u), float(v >> 1u)));
+    gl_Position = on_screen(q + p.shift);
+    v_id = i;
+}
+#endif
+
+#ifdef NK_FS_edge_pixel
+layout(std430, binding = 1) readonly buffer PieceBuf { Piece pieces[]; };
+flat in uint v_id;
+out vec4 out_color;
+
+float half_square(float v) { return v <= 0.0 ? 0.0 : (v >= 1.0 ? v - 0.5 : v * v * 0.5); }
+
+void main() {
+    Piece p = pieces[v_id];
+    vec2 at = gl_FragCoord.xy - p.shift - 0.5;
+    float y0 = clamp(p.a.y, at.y, at.y + 1.0);
+    float y1 = clamp(p.b.y, at.y, at.y + 1.0);
+    float slope = (p.b.x - p.a.x) / (p.b.y - p.a.y);
+    float v0 = at.x + 1.0 - (p.a.x + (y0 - p.a.y) * slope);
+    float v1 = at.x + 1.0 - (p.a.x + (y1 - p.a.y) * slope);
+    float share = abs(v1 - v0) < 1e-3 ? sat((v0 + v1) * 0.5) : (half_square(v1) - half_square(v0)) / (v1 - v0);
+    out_color = vec4((y1 - y0) * share, 0.0, 0.0, 0.0);
+}
+#endif
+"###

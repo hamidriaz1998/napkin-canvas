@@ -16,6 +16,7 @@ The Mac app has them in `Contents/Resources/licences`, with the texts of Blood i
 | [HTML](https://html.spec.whatwg.org) and [Encoding](https://encoding.spec.whatwg.org) standards of the WHATWG | The named characters and the tables of old character sets | BSD 3-Clause | [`dom`](pkg/dom/LICENSE-THIRD-PARTY), [`doc`](pkg/doc/LICENSE-THIRD-PARTY) |
 | [MathML Core](https://w3c.github.io/mathml-core/) of the W3C | The dictionary of operators | W3C Software and Document License | [`layout`](pkg/layout/LICENSE-THIRD-PARTY) |
 | [Blood](https://github.com/anomalyco/blood) | Its standard library and the packages `brotli`, `image`, `walk` and `watch`, compiled into the program | MIT | Blood's own [notices](https://github.com/anomalyco/blood/blob/HEAD/THIRD-PARTY-NOTICES.md) |
+| [Wayland](https://wayland.freedesktop.org) and [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | Generated client protocol headers and marshalling code under `pkg/mac/native/wayland/` | MIT | [`mac`](pkg/mac/LICENSE-THIRD-PARTY) |
 
 ## Only in this repository, not in the program
 

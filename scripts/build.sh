@@ -8,5 +8,5 @@ if ! command -v blood >/dev/null; then
 	exit 1
 fi
 mkdir -p target/release
-[ -d .blood/pkgs ] || blood pkg fetch
+blood pkg fetch
 blood build --release pkg/napkin -o target/release/napkin

@@ -30,7 +30,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang fontconfig-config fonts-dejavu-core fonts-liberation fonts-noto-core
+            clang fontconfig-config fonts-dejavu-core fonts-liberation fonts-noto-core \
+            libegl-dev libgles-dev libwayland-dev libxkbcommon-dev
       - name: Blood
         run: |
           curl -fsSL -o blood-install.sh https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh

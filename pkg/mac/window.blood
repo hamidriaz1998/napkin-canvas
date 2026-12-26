@@ -36,6 +36,19 @@ pub struct WindowConfig {
     pub behind: bool = false,
     /// Draw, but be fully transparent on the screen.
     pub transparent: bool = false,
+    /// The drawable area reaches to the top of the window, behind the window buttons, and the program
+    /// draws a title bar of its own there. See `title_bar` and `set_title_bar`.
+    pub own_title_bar: bool = false,
+}
+
+/// Where the window buttons are in a title bar of the program's own, in points from the top left of
+/// the drawable area.
+@derive(Copy, Eq, Show)
+pub struct TitleBar {
+    /// The y the buttons are centred on. 0 when the title bar is the system's.
+    pub middle: f64 = 0.0,
+    /// Where the last of them ends; 0 in full screen, where there are none.
+    pub buttons_end: f64 = 0.0,
 }
 
 /// The size of the drawable area in pixels, and pixels per point.
@@ -52,10 +65,35 @@ pub struct Metrics {
 
 /// Starts the app (menu, Dock, delegate) and opens its window.
 pub fn open(config: WindowConfig) needs { Sys } fails { Error } {
-    if std.os.target() is .MacOs { open_window(config)? } else { fail .Unsupported }
+    if std.os.target() is .MacOs {
+        open_window(config)?
+    } else if std.os.target() is .Linux {
+        let tb = std.bytes.of_str(config.title)
+        let rc = Kit.nkw_open(
+            tb,
+            tb.len().to_u32(),
+            config.width,
+            config.height,
+            config.min_width,
+            config.min_height,
+            if config.resizable { 1 } else { 0 },
+            if config.activate { 1 } else { 0 },
+        )
+        if rc == 2 { fail .NotMainThread }
+        if rc == 3 { fail .AlreadyOpen }
+        if rc != 0 { fail .Unsupported }
+    } else {
+        fail .Unsupported
+    }
 }
 
-pub fn close() needs { Sys } { if std.os.target() is .MacOs { close_window() } }
+pub fn close() needs { Sys } {
+    if std.os.target() is .MacOs {
+        close_window()
+    } else if std.os.target() is .Linux {
+        Kit.nkw_close()
+    }
+}
 
 /// The next thing that happened, waiting up to `timeout_ns` for it (0 only looks). This is where
 /// the app's run loop runs, so it must be called for the window to work at all.
@@ -63,7 +101,130 @@ pub fn close() needs { Sys } { if std.os.target() is .MacOs { close_window() } }
 /// A program that draws from a live handler must not be holding its state when it calls this:
 /// the handler takes it.
 pub fn next_event(timeout_ns: u64) -> Option<Event> needs { Sys } {
-    if std.os.target() is .MacOs { poll(timeout_ns) } else { .None }
+    if std.os.target() is .MacOs {
+        poll(timeout_ns)
+    } else if std.os.target() is .Linux {
+        linux_poll(timeout_ns)
+    } else {
+        .None
+    }
+}
+
+priv fn read_event_bytes(which: i32, len: u32) -> std.bytes.Bytes needs { Kit } {
+    let bytes = std.bytes.Bytes.zeroed(len.to_u64())
+    if len > 0 {
+        let _ = Kit.nkw_event_text(which, mut bytes.slice_mut(0, len.to_u64()), len)
+    }
+    bytes
+}
+
+priv fn read_event_text(which: i32, len: u32) -> str needs { Kit } {
+    if len == 0 { return "" }
+    let bytes = read_event_bytes(which, len)
+    std.bytes.Bytes.into_str_lossy(move bytes)
+}
+
+priv fn linux_phase(p: i32) -> TouchPhase {
+    match p {
+        0 => .Started
+        1 => .Moved
+        2 => .Ended
+        _ => .Cancelled
+    }
+}
+
+priv fn linux_poll(timeout_ns: u64) -> Option<Event> needs { Sys } {
+    let ev = NkwEvent {
+        kind: 0, i1: 0, i2: 0, u1: 0, u2: 0, token: 0,
+        x: 0.0, y: 0.0, dx: 0.0, dy: 0.0,
+        text_len: 0, text2_len: 0, text3_len: 0,
+    }
+    if Kit.nkw_poll_event(timeout_ns, mut ev) == 0 { return .None }
+    match ev.kind {
+        1 => .Some(.Woken)
+        2 => .Some(.RedrawRequested)
+        3 => .Some(.CloseRequested)
+        4 => .Some(.QuitRequested)
+        5 => .Some(.SurfaceResized { width: ev.u1, height: ev.u2, scale_factor: ev.x })
+        6 => .Some(.ScaleFactorChanged { width: ev.u1, height: ev.u2, scale_factor: ev.x })
+        7 => .Some(.Focused(ev.i1 != 0))
+        8 => .Some(.Occluded(ev.i1 != 0))
+        9 => .Some(.ThemeChanged(if ev.i1 != 0 { .Dark } else { .Light }))
+        10 => .Some(.PointerMoved { x: ev.x, y: ev.y })
+        11 => .Some(.PointerEntered { x: ev.x, y: ev.y })
+        12 => .Some(.PointerLeft { x: ev.x, y: ev.y })
+        13 => {
+            let button: MouseButton = match ev.i2 {
+                0 => .Left
+                1 => .Right
+                2 => .Middle
+                3 => .Back
+                4 => .Forward
+                _ => .Other(ev.u1)
+            }
+            .Some(.PointerButton {
+                state: if ev.i1 == 0 { .Pressed } else { .Released },
+                button,
+                x: ev.x,
+                y: ev.y,
+                clicks: ev.u2,
+                activation: false,
+            })
+        }
+        14 => {
+            let source: ScrollSource = match ev.i2 {
+                0 => .Wheel
+                1 => .Finger
+                _ => .Momentum
+            }
+            let delta: MouseScrollDelta = if ev.u1 == 0 {
+                .LineDelta(ev.dx, ev.dy)
+            } else {
+                .PointDelta(ev.dx, ev.dy)
+            }
+            .Some(.MouseWheel { delta, phase: linux_phase(ev.i1), source, x: ev.x, y: ev.y })
+        }
+        15 => .Some(.PinchGesture { delta: ev.x, phase: linux_phase(ev.i1), x: ev.dx, y: ev.dy })
+        16 => {
+            let chars = read_event_text(0, ev.text_len)
+            let ignoring = read_event_text(1, ev.text2_len)
+            let unmodified = read_event_text(2, ev.text3_len)
+            let raw = RawKey {
+                scancode: ev.i2.to_u32(),
+                characters: move chars,
+                ignoring: move ignoring,
+                unmodified: move unmodified,
+                modifiers: ModifiersState.from_bits(ev.u1),
+                pressed: ev.u2 != 0,
+                repeat: ev.i1 != 0,
+            }
+            .Some(.KeyboardInput(linux_key_event(raw, (ev.token & 0xffff_ffff).to_u32(), (ev.token >> 32).to_u32())))
+        }
+        17 => .Some(.ModifiersChanged(ModifiersState.from_bits(ev.u1)))
+        18 => {
+            let text = read_event_text(0, ev.text_len)
+            let sel: Option<(u64, u64)> = if ev.i1 >= 0 && ev.i2 >= 0 {
+                .Some((ev.i1.to_u64(), ev.i2.to_u64()))
+            } else {
+                .None
+            }
+            .Some(.Ime(.Preedit(move text, sel)))
+        }
+        19 => .Some(.Ime(.Commit(read_event_text(0, ev.text_len))))
+        20 => {
+            let bytes = read_event_bytes(0, ev.text_len)
+            .Some(.OpenFiles(split_paths(bytes.view_of())))
+        }
+        21 => {
+            let path: Option<str> = if ev.text_len > 0 {
+                .Some(read_event_text(0, ev.text_len))
+            } else {
+                .None
+            }
+            .Some(.DialogClosed { token: ev.token, path: move path })
+        }
+        _ => .None
+    }
 }
 
 /// `handler` is called while AppKit holds the thread in a loop of its own (dragging the window's
@@ -75,7 +236,17 @@ pub fn set_live_handler(handler: std.ffi.CFn<fn(u64) -> ()>, ctx: u64) needs { S
 }
 
 pub fn surface_size() -> Metrics needs { Sys } {
-    if std.os.target() is .MacOs { metrics() } else { Metrics { width: 0, height: 0, scale: 1.0 } }
+    if std.os.target() is .MacOs {
+        metrics()
+    } else if std.os.target() is .Linux {
+        let w: u32 = 0
+        let h: u32 = 0
+        let s: f64 = 1.0
+        Kit.nkw_metrics(mut w, mut h, mut s)
+        Metrics { width: w, height: h, scale: s }
+    } else {
+        Metrics { width: 0, height: 0, scale: 1.0 }
+    }
 }
 
 pub fn scale_factor() -> f64 needs { Sys } { surface_size().scale }
@@ -84,6 +255,8 @@ pub fn scale_factor() -> f64 needs { Sys } { surface_size().scale }
 pub fn window_id() -> u64 needs { Sys } {
     if std.os.target() is .MacOs {
         if the_window() is .Some(w) { return Kit.i64_of(w, sel(c"windowNumber")).to_u64() }
+    } else if std.os.target() is .Linux {
+        return Kit.nkw_window_id()
     }
     0
 }
@@ -94,16 +267,55 @@ pub fn set_title(title: str) needs { Sys } {
         let pool = Kit.pool_push()
         Kit.send_obj(window, sel(c"setTitle:"), ns(title))
         Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        let tb = std.bytes.of_str(title)
+        Kit.nkw_set_title(tb, tb.len().to_u32())
+    }
+}
+
+/// Whether what the system draws of the window, and its panels, is dark or light.
+pub fn set_theme(theme: Theme) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let Some(window) = the_window() else { return }
+        let pool = Kit.pool_push()
+        let name = constant(if theme == .Dark { Kit.dark_aqua() } else { Kit.aqua() })
+        Kit.send_obj(window, sel(c"setAppearance:"), Kit.get_obj(Kit.ns_appearance(), sel(c"appearanceNamed:"), name))
+        Kit.pool_pop(pool)
+    }
+}
+
+/// Where the window buttons are. In full screen `middle` stays what it was.
+pub fn title_bar() -> TitleBar needs { Sys } { if std.os.target() is .MacOs { with_shell({ s => s.title_bar }) } else { TitleBar {} } }
+
+/// The top `height` points of the drawable area are the title bar: pressed there the window moves,
+/// and pressed twice it zooms, as the system is set to. `taken` are the parts, as x, y, width and
+/// height, where presses arrive as events instead.
+pub fn set_title_bar(height: f64, taken: [(f64, f64, f64, f64)]) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let rects: Vec<Rect> = []
+        for (x, y, width, h) in taken { rects.push(Rect { origin: Point { x, y }, size: Size { width, height: h } }) }
+        with_shell { s =>
+            s.bar_height = height
+            s.bar_taken = std.mem.take(mut rects)
+        }
     }
 }
 
 /// Brings the app and its window to the front.
-pub fn focus_window() needs { Sys } { if std.os.target() is .MacOs { focus() } }
+pub fn focus_window() needs { Sys } {
+    if std.os.target() is .MacOs {
+        focus()
+    } else if std.os.target() is .Linux {
+        Kit.nkw_focus()
+    }
+}
 
 pub fn set_fullscreen(on: bool) needs { Sys } {
     if std.os.target() is .MacOs {
         let Some(window) = the_window() else { return }
         if on != is_fullscreen() { Kit.send_opt(window, sel(c"toggleFullScreen:"), .None) }
+    } else if std.os.target() is .Linux {
+        Kit.nkw_set_fullscreen(if on { 1 } else { 0 })
     }
 }
 
@@ -111,11 +323,21 @@ pub fn is_fullscreen() -> bool needs { Sys } {
     if std.os.target() is .MacOs {
         let fullscreen: u64 = 1 << 14
         if the_window() is .Some(w) { return (Kit.u64_of(w, sel(c"styleMask")) & fullscreen) != 0 }
+    } else if std.os.target() is .Linux {
+        return Kit.nkw_is_fullscreen() != 0
     }
     false
 }
 
-pub fn system_theme() -> Theme needs { Sys } { if std.os.target() is .MacOs { theme_now() } else { .Light } }
+pub fn system_theme() -> Theme needs { Sys } {
+    if std.os.target() is .MacOs {
+        theme_now()
+    } else if std.os.target() is .Linux {
+        if Kit.nkw_system_theme() != 0 { .Dark } else { .Light }
+    } else {
+        .Light
+    }
+}
 
 fn theme_now() -> Theme needs { Sys } {
     let (window, started) = with_shell({ s => (s.window, s.started) })
@@ -151,6 +373,8 @@ pub fn set_ime_allowed(allowed: bool) needs { Sys } {
             s.pending_commit = false
         }
         Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        Kit.nkw_set_ime_allowed(if allowed { 1 } else { 0 })
     }
 }
 
@@ -166,6 +390,8 @@ pub fn set_ime_cursor_area(x: f64, y: f64, width: f64, height: f64) needs { Sys 
             Kit.send(context, sel(c"invalidateCharacterCoordinates"))
         }
         Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        Kit.nkw_set_ime_cursor_area(x, y, width, height)
     }
 }
 
@@ -173,11 +399,15 @@ pub fn set_ime_cursor_area(x: f64, y: f64, width: f64, height: f64) needs { Sys 
 
 /// `id<MTLDevice>`, `id<MTLCommandQueue>` and `CAMetalLayer *`, valid until `close()`.
 pub fn metal_device() -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { handle_of(with_shell({ s => s.device })) } else { 0 }
+    if std.os.target() is .MacOs { return handle_of(with_shell({ s => s.device })) }
+    if std.os.target() is .Linux { return Kit.gl_device() }
+    0
 }
 
 pub fn metal_queue() -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { handle_of(with_shell({ s => s.commands })) } else { 0 }
+    if std.os.target() is .MacOs { return handle_of(with_shell({ s => s.commands })) }
+    if std.os.target() is .Linux { return Kit.gl_queue() }
+    0
 }
 
 pub fn metal_layer() -> u64 needs { Sys } {
@@ -202,7 +432,20 @@ pub struct Drawable {
 /// `None` when the layer has no frame to give right now: ask for a redraw and try then. Each
 /// one must be followed by `present()` or `discard_drawable()`.
 pub fn next_drawable() -> Option<Drawable> needs { Sys } {
-    if std.os.target() is .MacOs { take_drawable() } else { .None }
+    if std.os.target() is .MacOs {
+        take_drawable()
+    } else if std.os.target() is .Linux {
+        let tex: u64 = 0
+        let w: u32 = 0
+        let h: u32 = 0
+        if Kit.nkw_next_drawable(mut tex, mut w, mut h) != 0 {
+            .Some(Drawable { texture: tex, width: w, height: h })
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
 }
 
 priv fn take_drawable() -> Option<Drawable> needs { Sys } {
@@ -238,11 +481,25 @@ pub fn present() needs { Sys } {
         }
         let_go(taken)
         Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        Kit.nkw_present_gl()
     }
 }
 
+/// Shows a CPU-rendered frame (BGRA8 premultiplied) directly via `wl_shm` on Linux.
+pub fn present_pixels(width: u32, height: u32, pixels: [u8]) -> bool needs { Sys } {
+    if std.os.target() is .Linux {
+        return Kit.nkw_present_pixels(width, height, pixels, pixels.len()) != 0
+    }
+    false
+}
+
 pub fn discard_drawable() needs { Sys } {
-    if std.os.target() is .MacOs { let_go(with_shell({ s => s.drawable.take() })) }
+    if std.os.target() is .MacOs {
+        let_go(with_shell({ s => s.drawable.take() }))
+    } else if std.os.target() is .Linux {
+        Kit.nkw_discard_drawable()
+    }
 }
 
 /// Fills the current drawable with one sRGB colour. False when there is none.
@@ -274,12 +531,15 @@ priv fn fill_drawable(color: ClearColor) -> bool needs { Sys } {
 
 // -- clipboard --
 
-priv fn clipboard() -> Obj needs { Sys } {
+fn clipboard() -> Obj needs { Sys } {
     match with_shell({ s => s.pasteboard.clone() }) {
         .Some(name) => Kit.get_obj(Kit.ns_pasteboard(), sel(c"pasteboardWithName:"), ns(name))
         .None => Kit.get(Kit.ns_pasteboard(), sel(c"generalPasteboard"))
     }
 }
+
+/// For tests: a clipboard of their own, so that the person's is left alone.
+pub fn use_pasteboard(name: str) needs { Sys } { with_shell { s => s.pasteboard = .Some(name.clone()) } }
 
 pub fn set_clipboard(text: str) -> bool needs { Sys } {
     if std.os.target() is .MacOs {
@@ -291,6 +551,9 @@ pub fn set_clipboard(text: str) -> bool needs { Sys } {
         )
         Kit.pool_pop(pool)
         return done
+    } else if std.os.target() is .Linux {
+        let bytes = std.bytes.of_str(text)
+        return Kit.nkw_set_clipboard(bytes, bytes.len().to_u32()) != 0
     }
     false
 }
@@ -302,6 +565,124 @@ pub fn clipboard_text() -> Option<str> needs { Sys } {
         let text: Option<str> = if found is .Some(_) { .Some(text_of(found)) } else { .None }
         Kit.pool_pop(pool)
         return text
+    } else if std.os.target() is .Linux {
+        let n = Kit.nkw_clipboard_begin()
+        if n < 0 { return .None }
+        if n == 0 { return .Some("") }
+        let bytes = std.bytes.Bytes.zeroed(n.to_u64())
+        let got = Kit.nkw_clipboard_take(mut bytes.slice_mut(0, n.to_u64()), n.to_u32())
+        if got < n.to_u32() {
+            let trimmed = std.bytes.Bytes.with_capacity(got.to_u64())
+            let src = bytes.view_of()
+            for i in 0..got.to_u64() { trimmed.push_byte(src[i]) }
+            return .Some(std.bytes.Bytes.into_str_lossy(move trimmed))
+        }
+        return .Some(std.bytes.Bytes.into_str_lossy(move bytes))
+    }
+    .None
+}
+
+/// The files copied in Finder or another file manager.
+pub fn clipboard_files() -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        if Kit.find(clipboard(), sel(c"pasteboardItems")) is .Some(items) {
+            for i in 0..Kit.u64_of(items, sel(c"count")) {
+                let item = Kit.get_u64(items, sel(c"objectAtIndex:"), i)
+                let Some(said) = Kit.find_obj(item, sel(c"stringForType:"), ns("public.file-url")) else { continue }
+                let Some(url) = Kit.find_obj(Kit.ns_url(), sel(c"URLWithString:"), said) else { continue }
+                // Finder names a file by its number.
+                let path = text_of(Kit.find(Kit.find(url, sel(c"filePathURL")) ?? url, sel(c"path")))
+                if !path.is_empty() { out.push(move path) }
+            }
+        }
+        Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        let n = Kit.nkw_clipboard_files()
+        if n > 0 {
+            let bytes = take_clipboard(n.to_u64())
+            out = split_paths(bytes.view_of())
+        }
+    }
+    out
+}
+
+priv fn take_clipboard(len: u64) -> Vec<u8> needs { Sys } {
+    let bytes = std.bytes.Bytes.zeroed(len)
+    let got = Kit.nkw_clipboard_take(mut bytes.slice_mut(0, len), len.to_u32())
+    let out = std.bytes.Bytes.into_vec(move bytes)
+    out.truncate(got.to_u64())
+    out
+}
+
+pub enum ClipboardPicture {
+    None,
+    /// The bytes of a PNG file.
+    Png(Vec<u8>),
+    TooLarge,
+}
+
+/// The picture on the clipboard, unless its file has more than `most` bytes.
+pub fn clipboard_picture(most: u64) -> ClipboardPicture needs { Sys } {
+    let out: ClipboardPicture = .None
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        let png = Kit.find_obj(clipboard(), sel(c"dataForType:"), ns("public.png"))
+        if png is .None && Kit.find_obj(clipboard(), sel(c"dataForType:"), ns("public.tiff")) is .Some(tiff) {
+            if Kit.find_obj(Kit.ns_bitmap(), sel(c"imageRepWithData:"), tiff) is .Some(bitmap) {
+                let (wide, high) = (Kit.i64_of(bitmap, sel(c"pixelsWide")), Kit.i64_of(bitmap, sel(c"pixelsHigh")))
+                if wide > 0 && high > 0 && wide <= MOST_PIXELS / high {
+                    let as_png: u64 = 4
+                    let plain = Kit.get(Kit.ns_dictionary(), sel(c"dictionary"))
+                    png = Kit.find_u64_obj(bitmap, sel(c"representationUsingType:properties:"), as_png, plain)
+                } else {
+                    out = .TooLarge
+                }
+            }
+        }
+        if png is .Some(data) {
+            let len = Kit.u64_of(data, sel(c"length"))
+            if len > most {
+                out = .TooLarge
+            } else if len > 0 {
+                let bytes = std.bytes.Bytes.zeroed(len)
+                Kit.get_bytes(data, sel(c"getBytes:length:"), mut bytes.slice_mut(0, len), len)
+                out = .Png(std.bytes.Bytes.into_vec(move bytes))
+            }
+        }
+        Kit.pool_pop(pool)
+    } else if std.os.target() is .Linux {
+        // Only PNG: programs that put a picture on the clipboard offer that.
+        let n = Kit.nkw_clipboard_png(std.num.min(most, 0x7fff_fffe).to_u32())
+        if n < 0 { out = .TooLarge }
+        if n > 0 { out = .Png(take_clipboard(n.to_u64())) }
+    }
+    out
+}
+
+/// The most pixels of a picture that is turned into a PNG file.
+priv const MOST_PIXELS: i64 = 64 * 1024 * 1024
+
+/// Now, where the person is, for the name of a file: `2026-01-31-235959`.
+pub fn local_time() -> Option<str> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let pool = Kit.pool_push()
+        let format = pooled(move Kit.own(Kit.ns_date_formatter(), sel(c"new")))
+        // Any other locale may count years and write digits its own way.
+        Kit.send_obj(format, sel(c"setLocale:"), Kit.get_obj(Kit.ns_locale(), sel(c"localeWithLocaleIdentifier:"), ns("en_US_POSIX")))
+        Kit.send_obj(format, sel(c"setDateFormat:"), ns("yyyy-MM-dd-HHmmss"))
+        let said = text_of(Kit.find_obj(format, sel(c"stringFromDate:"), Kit.get(Kit.ns_date(), sel(c"date"))))
+        Kit.pool_pop(pool)
+        return if said.is_empty() { .None } else { .Some(said) }
+    } else if std.os.target() is .Linux {
+        let bytes = std.bytes.Bytes.zeroed(32)
+        let len = Kit.nkw_local_time(mut bytes.slice_mut(0, 32), 32).to_u64()
+        if len > 0 {
+            let said = std.bytes.Bytes.into_vec(move bytes)
+            said.truncate(len)
+            return .Some(str.from_utf8_lossy(said.view_of()))
+        }
     }
     .None
 }
@@ -311,12 +692,31 @@ pub fn clipboard_text() -> Option<str> needs { Sys } {
 /// A sheet on the window for choosing a folder. The answer arrives as `DialogClosed` with the
 /// returned token. `None` when a panel is already up.
 pub fn pick_folder(title: str, start_dir: str) -> Option<u64> needs { Sys } {
-    if std.os.target() is .MacOs { ask_folder(title, start_dir) } else { .None }
+    if std.os.target() is .MacOs {
+        ask_folder(title, start_dir)
+    } else if std.os.target() is .Linux {
+        let tb = std.bytes.of_str(title)
+        let sb = std.bytes.of_str(start_dir)
+        let tok = Kit.nkw_pick_folder(tb, tb.len().to_u32(), sb, sb.len().to_u32())
+        if tok == 0 { .None } else { .Some(tok) }
+    } else {
+        .None
+    }
 }
 
 /// Like `pick_folder`, for the name of a file to write.
 pub fn save_file(title: str, start_dir: str, name: str) -> Option<u64> needs { Sys } {
-    if std.os.target() is .MacOs { ask_file(title, start_dir, name) } else { .None }
+    if std.os.target() is .MacOs {
+        ask_file(title, start_dir, name)
+    } else if std.os.target() is .Linux {
+        let tb = std.bytes.of_str(title)
+        let sb = std.bytes.of_str(start_dir)
+        let nb = std.bytes.of_str(name)
+        let tok = Kit.nkw_save_file(tb, tb.len().to_u32(), sb, sb.len().to_u32(), nb, nb.len().to_u32())
+        if tok == 0 { .None } else { .Some(tok) }
+    } else {
+        .None
+    }
 }
 
 /// Paths with a NUL after each.

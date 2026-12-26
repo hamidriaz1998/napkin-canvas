@@ -1,6 +1,6 @@
 # Napkin Canvas Architecture
 
-A native canvas for HTML artboards, written in [Blood](https://blood-lang.org). One program holds the macOS app, a headless server, an MCP bridge and the file commands. It has its own HTML and CSS engine; there is no browser and no JavaScript runtime in it.
+A native canvas for HTML artboards, written in [Blood](https://blood-lang.org). One program holds the app for macOS and Linux, a headless server, an MCP bridge and the file commands. It has its own HTML and CSS engine; there is no browser and no JavaScript runtime in it.
 
 ## Core design principles
 
@@ -17,6 +17,7 @@ Three things come from outside:
 
 - **The system** (`pkg/sk`): numbers that threads share, memory given back and, on macOS, where words are hyphenated. A few lines of C (`pkg/sk/native/shared.c`), because Blood has no variables that belong to the whole process, and calls of CoreFoundation.
 - **AppKit and Metal** (`pkg/mac`): the window, input events, input methods, menus, dialogs, the clipboard, and Metal in small calls. All of it is Blood that sends messages through the Objective-C runtime.
+- **Wayland and OpenGL ES** (`pkg/mac/native`), on Linux: the same functions of `pkg/mac`, answered by C. `linux_window.c` is the window, input, the clipboard, input methods and the dialogs of the desktop portal; `linux_gl.c` is EGL and the drawing calls. The libraries are opened when a window is, never linked, so the server and the file commands run where none of them is installed.
 - **Packages that come with Blood**: `brotli`, `image`, and `watch` with `walk` for changes in folders.
 
 There is no other library in the program. HTTPS requests that the program itself makes (Google Fonts, a remote server) go through the system's `curl`.
@@ -46,7 +47,7 @@ From the bottom up. A package may use only those above it in this table.
 | `vg` | SVG: shapes, paths, gradients, patterns, masks, clips, filters, text, `<use>`, images |
 | `paint` | Draws a layout into a recording of `gfx`: stacking order, backgrounds, borders, shadows, filters, blending, transforms |
 | `doc` | One loaded artboard: files and `data:` URLs (never the network), fonts, the engine run, inspect, hit testing, and the overflow report |
-| `gpu` | Plays `gfx` drawings on the graphics card with Metal, for the window: shapes with exact edges, letters from textures, paths from masks. What it has no way to draw, the CPU draws once. When it fails three times in a row, or cannot be used on a device, the CPU draws the whole window with `ras` until the program ends. `NAPKIN_GPU` tries that out: `cpu`, or `refuse`, which has `gpu` fail every time |
+| `gpu` | Plays `gfx` drawings on the graphics card with Metal, or on Linux with OpenGL ES (`program_gl.blood` has the same programs in GLSL), for the window: shapes with exact edges, letters from textures, paths from masks. What it has no way to draw, the CPU draws once. When it fails three times in a row, or cannot be used on a device, the CPU draws the whole window with `ras` until the program ends. `NAPKIN_GPU` tries that out: `cpu`, or `refuse`, which has `gpu` fail every time |
 | `pdfw` | Writes PDF: pages, paths, gradients, masks, images and font subsets, straight from memory to the file. Uses `gfx`, `ot` and `ras`, no foreign code |
 | `pdf` | Makes a PDF smaller (`lossless`, `share`) |
 | `render` | The picture and texture caches, PNG and PDF export, and all of the interface: the board, tool bars, panels and the home screen |
@@ -54,7 +55,7 @@ From the bottom up. A package may use only those above it in this table.
 | `web` | HTTP and SSE: connections, limits, streams |
 | `server` | Every operation an agent or the Web UI can call, presence, events and long polls, and the Web UI's files |
 | `mcp` | The stdio MCP bridge: tool names, schemas, descriptions and the `initialize` instructions |
-| `app` | The macOS app: event loop, input, Edit mode, home screen, saving, Metal frames |
+| `app` | The app: event loop, input, Edit mode, home screen, saving, frames |
 | `napkin` | The `napkin` binary and its commands |
 | `reftest` | A development tool: compares pairs of pages by their pixels, for `tools/wpt.py` and `tools/pages.py` |
 
@@ -88,11 +89,13 @@ The allocators of macOS and Linux keep large blocks that were freed, macOS every
 
 `POST /api/<op>?project=NAME`, `GET /api/events?project=NAME` (SSE), `GET /media/<project>/<file>`, `GET /health`, and the Web UI at `/`. It binds `127.0.0.1` unless told otherwise, and refuses a public address without a token.
 
-Operations: `board.get`, `card.add`, `card.update`, `card.delete`, `connect`, `disconnect`, `board.restore`, `show`, `draw`, `mentions`, `mention.reply`, `mention.done`, `mention.wait`, `artboard.list`, `artboard.open`, `artboard.create`, `artboard.duplicate`, `artboard.inspect`, `artboard.tree`, `artboard.patch`, `artboard.shot`, `export.pdf`, `fonts.list`, `font.install`, `projects.list`, `projects.create`, `file.read`, `file.write`, `selection.get`, `selection.set`, `agent.join`, `agent.cursor`, `agent.claim`, `agent.release`, `agent.broadcast`, `agents.list`, `events.wait`. [docs/MCP.md](docs/MCP.md) says what they are for and how errors look.
+One server has many boards (`Boards`): each is an `AppState` with a store, a watcher and hubs of its own, and has an id made from its folder. The header `x-canvas-board`, or `?board=`, says which one a call is for; without it, the one in front. A bridge takes the board of its first answer and names it from then on, so an agent stays where it began. A closed board ends its waits and answers 410.
+
+Operations: `boards.list`, `board.use`, `board.get`, `card.add`, `card.update`, `card.delete`, `connect`, `disconnect`, `board.restore`, `show`, `draw`, `mentions`, `mention.reply`, `mention.done`, `mention.wait`, `artboard.list`, `artboard.open`, `artboard.create`, `artboard.duplicate`, `artboard.inspect`, `artboard.tree`, `artboard.patch`, `artboard.shot`, `export.pdf`, `fonts.list`, `font.install`, `projects.list`, `projects.create`, `file.read`, `file.write`, `selection.get`, `selection.set`, `agent.join`, `agent.cursor`, `agent.claim`, `agent.release`, `agent.broadcast`, `agents.list`, `events.wait`. [docs/MCP.md](docs/MCP.md) says what they are for and how errors look.
 
 ## The app
 
-- `shell` is the event loop and the one window, lent to the home screen or to a board. A board left for the home screen keeps running, server included, until another takes its place.
-- `home` is the home screen. A loader thread is the only thing that touches boards' folders, so a slow disk or a macOS permission prompt never holds up a frame.
+- `shell` is the event loop and the one window. `Screens` holds the tabs and lends the window to the board in front, the picker or the home screen. `tabs` opens, closes and restores boards, and `strip` is the row of tabs. A board in the back goes on watching and saving; after 20 seconds it gives back its textures, so ten boards do not cost ten times the memory. `model.TabList` keeps the tabs for the next start. One window at a time holds it, and after two starts that ended early the tabs stay closed.
+- `home` is the home screen, and the picker over a board. A loader thread is the only thing that touches boards' folders, so a slow disk or a macOS permission prompt never holds up a frame.
 - `previews` keeps one PNG per board in `~/.napkin/previews`, remade when an artboard or a file it loads changes. Nothing is written into the boards' folders.
 - `input` turns pointer and keyboard events into changes, and `edit_mode` turns those inside an artboard into patches of its file.
