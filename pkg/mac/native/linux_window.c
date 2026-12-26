@@ -1742,6 +1742,11 @@ static void on_data_enter(void *data, struct wl_data_device *dev, uint32_t seria
     }
     if (g_nkw.dnd_offer && g_nkw.dnd_has_uri) {
         wl_data_offer_accept(g_nkw.dnd_offer, serial, "text/uri-list");
+        // Without an action the compositor takes the drop back.
+        if (wl_proxy_get_version((struct wl_proxy *)g_nkw.dnd_offer) >= 3) {
+            wl_data_offer_set_actions(g_nkw.dnd_offer, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY,
+                                      WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        }
     } else if (g_nkw.dnd_offer) {
         wl_data_offer_accept(g_nkw.dnd_offer, serial, NULL);
     }

@@ -1,6 +1,6 @@
 ---
 name: napkin-canvas
-description: Optional native macOS infinite HTML/CSS/SVG canvas with fast screenshots, layout diagnostics, local Google Fonts caching, PDF export, and real-time multi-agent collaboration. Use alongside your own tools when creating or inspecting visual artifacts of any kind (UI screens, slides, landing pages, posters, diagrams, brand boards, print/PDFs).
+description: Optional native macOS and Linux infinite HTML/CSS/SVG canvas with fast screenshots, layout diagnostics, local Google Fonts caching, PDF export, and real-time multi-agent collaboration. Use alongside your own tools when creating or inspecting visual artifacts of any kind (UI screens, slides, landing pages, posters, diagrams, brand boards, print/PDFs).
 ---
 
 # Napkin Canvas
